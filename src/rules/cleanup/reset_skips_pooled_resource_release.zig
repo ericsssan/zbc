@@ -43,7 +43,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .reset_skips_pooled_resource_release)) return;
+    _ = config;
     _ = cache;
 
     const tags = tree.tokens.items(.tag);

@@ -67,7 +67,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .defer_and_errdefer_free_overlap)) return;
+    _ = config;
     _ = cache;
     try tokens.forEachFnBody(gpa, tree, problems, checkBody);
 }

@@ -78,7 +78,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .ref_counted_copy_without_dupe)) return;
+    _ = config;
     _ = cache;
 
     const tags = tree.tokens.items(.tag);

@@ -35,7 +35,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .double_optional_ptr)) return;
+    _ = config;
 
     const tags = tree.tokens.items(.tag);
     const last_tok: Ast.TokenIndex = @intCast(tree.tokens.len -| 1);

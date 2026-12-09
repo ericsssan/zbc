@@ -52,7 +52,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .else_literal_absorbs_addend)) return;
+    _ = config;
     _ = cache;
 
     const tags = tree.tokens.items(.tag);

@@ -46,7 +46,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .opt_capture_ptr_after_field_clear)) return;
+    _ = config;
     _ = cache;
     try tokens.forEachFnBody(gpa, tree, problems, checkBody);
 }

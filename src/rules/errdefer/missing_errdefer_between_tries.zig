@@ -36,7 +36,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .missing_errdefer_between_tries)) return;
+    _ = config;
 
     const model = try cache.fileModel();
     var proto_buf: [1]Ast.Node.Index = undefined;

@@ -216,7 +216,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .index_minus_one_without_zero_guard)) return;
+    _ = config;
     var ctx = try FileCtx.build(gpa, tree);
     defer ctx.deinit(gpa);
 

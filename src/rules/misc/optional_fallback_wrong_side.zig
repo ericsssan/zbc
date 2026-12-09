@@ -47,7 +47,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .optional_fallback_wrong_side)) return;
+    _ = config;
     _ = cache;
     try checkBody(gpa, tree, problems);
 }

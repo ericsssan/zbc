@@ -33,7 +33,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .intcast_of_negated_signed)) return;
+    _ = config;
     _ = cache;
 
     const tags = tree.tokens.items(.tag);
