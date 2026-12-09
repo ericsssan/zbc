@@ -4,6 +4,7 @@
 //! their codebase (defaults match std.heap.ArenaAllocator).
 
 const std = @import("std");
+const rule_aliases = @import("rule_aliases.zig");
 
 pub const Config = struct {
     /// Source-text substrings that classifyExpr treats as
@@ -847,8 +848,10 @@ pub fn isEnabled(config: *const Config, inv: Invariant) bool {
 /// rule id printed in diagnostics, so `--disable=<id>` works with the
 /// string the user copied from a finding.  Returns null on unknown
 /// names so callers can surface a useful error rather than silently
-/// ignoring typos.
-pub fn invariantFromName(name: []const u8) ?Invariant {
+/// ignoring typos.  Old spellings of renamed ids (`rule_aliases.zig`)
+/// resolve to the current tag.
+pub fn invariantFromName(raw: []const u8) ?Invariant {
+    const name = rule_aliases.canonical(raw);
     const info = @typeInfo(Invariant).@"enum";
     inline for (info.field_names, info.field_values) |fname, fvalue| {
         if (std.mem.eql(u8, name, fname) or kebabMatches(fname, name))
@@ -885,6 +888,10 @@ test "invariantFromName round-trips every variant" {
 test "invariantFromName accepts kebab-case rule ids" {
     try std.testing.expectEqual(Invariant.recursive_parse_without_stack_check, invariantFromName("recursive-parse-without-stack-check").?);
     try std.testing.expectEqual(Invariant.heap_use_after_free, invariantFromName("heap-use-after-free").?);
+}
+
+test "invariantFromName accepts a renamed rule's old id" {
+    try std.testing.expectEqual(Invariant.recursive_parse_without_stack_check, invariantFromName("recursive-parse-fn-without-stack-check").?);
 }
 
 test "invariantFromName returns null on unknown" {

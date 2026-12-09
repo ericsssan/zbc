@@ -26,7 +26,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .realloc_byte_count)) return;
+    _ = config;
     _ = cache;
 
     const tags = tree.tokens.items(.tag);

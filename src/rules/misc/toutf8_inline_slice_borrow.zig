@@ -44,7 +44,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .toutf8_inline_slice_borrow)) return;
+    _ = config;
     _ = cache;
     try tokens.forEachFnBody(gpa, tree, problems, checkBody);
 }

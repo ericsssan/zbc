@@ -61,7 +61,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .free_without_null_then_check)) return;
+    _ = config;
     _ = cache;
 
     var node_idx: u32 = 1;

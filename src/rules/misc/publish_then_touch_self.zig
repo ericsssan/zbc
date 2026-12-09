@@ -60,7 +60,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .publish_then_touch_self)) return;
+    _ = config;
     try tokens.forEachFnCached(gpa, tree, cache, problems, checkBody);
 }
 

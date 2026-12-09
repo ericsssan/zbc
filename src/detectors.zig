@@ -8,10 +8,21 @@
 //!
 //! Adding a detector: add `rules/<dir>/<id>.zig` exporting `check`, a
 //! `rules/<dir>/<id>.md` doc, and a catalog entry in `rule_catalog.zig`,
-//! then one field in `Rules` below.  The field name is the rule's
-//! `config.Invariant` tag; the diagnostic id is derived from it.
+//! then one declaration in `Rules` below.  The declaration name is the
+//! rule id; the `config.Invariant` tag is derived from it at comptime.
+//!
+//! The registry, not the rule, owns the id and the toggle:
+//!   - `runOne` gates every detector on its own tag, so a rule never
+//!     calls `isEnabled` itself and cannot gate on the wrong tag.
+//!   - `runOne` checks that every problem a detector appends carries
+//!     the detector's id (Debug/ReleaseSafe and tests).  A rule still
+//!     spells its id in its own `const R`, so this is what stops that
+//!     string drifting from the declaration name.  `testing.zig` runs
+//!     rule fixtures through `runOne`, so each rule's own `expectFires`
+//!     tests fail on drift.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 const Ast = std.zig.Ast;
 const config_mod = @import("config.zig");
@@ -31,7 +42,10 @@ pub const Check = *const fn (
 ) anyerror!void;
 
 pub const Detector = struct {
+    /// Rule id printed in diagnostics — the `Rules` declaration name.
     id: []const u8,
+    /// Toggle that gates this detector — `id` in snake_case.
+    invariant: config_mod.Invariant,
     check: Check,
 };
 
@@ -153,12 +167,84 @@ const Rules = opaque {
 
 pub const detectors = blk: {
     const names = @typeInfo(Rules).@"opaque".decl_names;
+    @setEvalBranchQuota(100 * names.len + 1000);
     var out: [names.len]Detector = undefined;
     for (names, 0..) |name, i| {
-        out[i] = .{ .id = name, .check = @field(Rules, name).check };
+        out[i] = .{
+            .id = name,
+            .invariant = invariantOf(name),
+            .check = @field(Rules, name).check,
+        };
     }
     break :blk out;
 };
+
+/// `config.Invariant` tag whose kebab-case form is `id`.  A detector
+/// with no matching tag is a compile error, not a silent no-op.
+fn invariantOf(comptime id: []const u8) config_mod.Invariant {
+    comptime {
+        @setEvalBranchQuota(10 * id.len + 1000);
+        var snake: [id.len]u8 = undefined;
+        for (id, 0..) |c, i| snake[i] = if (c == '-') '_' else c;
+        const tag: [id.len]u8 = snake;
+        if (!@hasField(config_mod.Invariant, &tag))
+            @compileError("detector `" ++ id ++ "` has no config.Invariant tag `" ++ &tag ++ "`");
+        return @field(config_mod.Invariant, &tag);
+    }
+}
+
+/// Whether `runOne` verifies emitted ids.  On in every build with
+/// runtime safety and in every test build (including ReleaseFast
+/// tests); compiled out of ReleaseFast/ReleaseSmall binaries.
+pub const verify_ids = std.debug.runtime_safety or builtin.is_test;
+
+/// Run one detector: gate it on its own toggle, then check that every
+/// problem it appended carries its id.
+pub fn runOne(
+    d: Detector,
+    gpa: std.mem.Allocator,
+    tree: *const Ast,
+    cache: *FileCache,
+    config: *const Config,
+    problems: *std.ArrayListUnmanaged(Problem),
+) !void {
+    if (!config_mod.isEnabled(config, d.invariant)) return;
+    const start = problems.items.len;
+    try d.check(gpa, tree, cache, config, problems);
+    if (verify_ids) {
+        if (foreignId(d.id, problems.items[start..])) |bad| {
+            // Test builds report this from `testing.zig`, so the
+            // registry's own drift test stays silent.
+            if (!builtin.is_test) reportMismatch(d.id, bad);
+            return error.DetectorIdMismatch;
+        }
+    }
+}
+
+/// Name the detector and the id it wrongly emitted, on stderr.
+pub fn reportMismatch(id: []const u8, bad: []const u8) void {
+    std.debug.print(
+        "zbc: detector `{s}` emitted rule_id `{s}`; a detector must emit its own id\n",
+        .{ id, bad },
+    );
+}
+
+/// The first `rule_id` in `emitted` that is not `id`, or null.
+pub fn foreignId(id: []const u8, emitted: []const Problem) ?[]const u8 {
+    for (emitted) |p| {
+        if (!std.mem.eql(u8, p.rule_id, id)) return p.rule_id;
+    }
+    return null;
+}
+
+/// The registered detector whose `check` is `check_fn`, if any.  Used
+/// by `testing.zig` to run rule fixtures through `runOne`.
+pub fn byCheck(check_fn: Check) ?Detector {
+    for (detectors) |d| {
+        if (d.check == check_fn) return d;
+    }
+    return null;
+}
 
 /// Dispatch all registered pattern detectors against `tree`.  `cache`
 /// is amortized per-file shared state — rules borrow FileModel,
@@ -170,8 +256,8 @@ pub fn runEscape(
     config: *const Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    for (detectors) |rule| {
-        try rule.check(gpa, tree, cache, config, problems);
+    for (detectors) |d| {
+        try runOne(d, gpa, tree, cache, config, problems);
     }
 }
 
@@ -192,6 +278,86 @@ test "registry: ids are kebab-case (lowercase + hyphen + digit)" {
             try std.testing.expect(c == '-' or (c >= 'a' and c <= 'z') or (c >= '0' and c <= '9'));
         }
     }
+}
+
+test "registry: every detector has its own check fn" {
+    // `byCheck` maps a check fn back to its detector; that only works
+    // if no two detectors share one.
+    for (detectors, 0..) |a, i| {
+        for (detectors[i + 1 ..]) |b| {
+            try std.testing.expect(a.check != b.check);
+        }
+    }
+}
+
+// A stand-in for a rule whose `const R` drifted from its declaration
+// name: it emits `slice-write-past-len` while registered as
+// `slice-write-at-len`, and gates on the wrong tag.
+fn driftedCheck(
+    gpa: std.mem.Allocator,
+    tree: *const Ast,
+    cache: *FileCache,
+    config: *const Config,
+    problems: *std.ArrayListUnmanaged(Problem),
+) anyerror!void {
+    _ = tree;
+    _ = cache;
+    if (!config_mod.isEnabled(config, .clamp_wrong_direction)) return;
+    try problems.append(gpa, .{
+        .rule_id = "slice-write-past-len",
+        .severity = .@"error",
+        .message = try gpa.dupe(u8, "drifted"),
+        .start = .{ .line = 1, .column = 1, .byte = 0 },
+        .end = .{ .line = 1, .column = 1, .byte = 0 },
+    });
+}
+
+fn runOnEmpty(d: Detector, config: *const Config) !usize {
+    const gpa = std.testing.allocator;
+    var tree = try Ast.parse(gpa, "", .{});
+    defer tree.deinit(gpa);
+    var cache = FileCache.init(gpa, &tree);
+    defer cache.deinit();
+    var problems: std.ArrayListUnmanaged(Problem) = .empty;
+    defer {
+        for (problems.items) |*p| p.deinit(gpa);
+        problems.deinit(gpa);
+    }
+    try runOne(d, gpa, &tree, &cache, config, &problems);
+    return problems.items.len;
+}
+
+test "registry: runOne rejects a detector that emits an id other than its own" {
+    const d: Detector = .{
+        .id = "slice-write-at-len",
+        .invariant = .slice_write_at_len,
+        .check = driftedCheck,
+    };
+    try std.testing.expectError(error.DetectorIdMismatch, runOnEmpty(d, &config_mod.Default));
+}
+
+test "registry: runOne gates on the detector's own tag, not the rule's" {
+    const d: Detector = .{
+        .id = "slice-write-at-len",
+        .invariant = .slice_write_at_len,
+        .check = driftedCheck,
+    };
+    // Its own tag disabled: the detector never runs, whatever tag the
+    // rule body checks.
+    const off: Config = .{ .enabled = &.{.clamp_wrong_direction} };
+    try std.testing.expectEqual(@as(usize, 0), try runOnEmpty(d, &off));
+}
+
+test "registry: foreignId names the first id that is not the detector's" {
+    const ok = [_]Problem{.{
+        .rule_id = "slice-write-at-len",
+        .severity = .@"error",
+        .message = "",
+        .start = .{ .line = 1, .column = 1, .byte = 0 },
+        .end = .{ .line = 1, .column = 1, .byte = 0 },
+    }};
+    try std.testing.expectEqual(@as(?[]const u8, null), foreignId("slice-write-at-len", &ok));
+    try std.testing.expectEqualStrings("slice-write-at-len", foreignId("clamp-wrong-direction", &ok).?);
 }
 
 test "registry: pull in every rule module so inline tests run" {

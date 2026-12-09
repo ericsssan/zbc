@@ -57,7 +57,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .escape_skip_without_bounds_recheck)) return;
+    _ = config;
     _ = cache;
     try tokens.forEachFnBody(gpa, tree, problems, checkBody);
 }
