@@ -83,7 +83,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .slice_from_fixed_offset_without_len_check)) return;
+    _ = config;
 
     var ctx = try FileCtx.build(gpa, tree);
     defer ctx.deinit(gpa);

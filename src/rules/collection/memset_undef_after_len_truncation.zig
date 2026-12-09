@@ -52,7 +52,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(problem.Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .memset_undef_after_len_truncation)) return;
+    _ = config;
     _ = cache;
     try tokens.forEachFnBody(gpa, tree, problems, checkBody);
 }

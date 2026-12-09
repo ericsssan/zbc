@@ -35,8 +35,8 @@ const Problem = problem_mod.Problem;
 const Pos = problem_mod.Pos;
 
 /// Run the aliased-heap-dupe detector over every fn_decl in `tree`
-/// and append any findings to `problems`.  No-op when the invariant
-/// is disabled in `config`.
+/// and append any findings to `problems`.  The toggle is checked by
+/// `detectors.runOne` before this is called.
 pub fn check(
     gpa: std.mem.Allocator,
     tree: *const Ast,
@@ -44,7 +44,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .aliased_heap_dupe)) return;
+    _ = config;
 
     const model = try cache.fileModel();
     var node_idx: u32 = 1;

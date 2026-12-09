@@ -48,7 +48,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .divmod_by_len_without_nonempty_guard)) return;
+    _ = config;
 
     // Map each `<c>.len` field-access's `len` token → the container node `<c>`,
     // so the firing site can ask the type engine for `c`'s fixed-array length.

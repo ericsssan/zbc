@@ -28,8 +28,9 @@ zbc/
 ├── main.zig                  — CLI
 ├── problem.zig               — Problem / Note / Pos / Severity
 ├── config.zig                — Config + Invariant enum
-├── detectors.zig             — class 2: pattern rules + dispatch
+├── detectors.zig             — class 2: pattern rules + dispatch (owns id + toggle)
 ├── rule_catalog.zig          — rule docs for --list-rules / --explain
+├── rule_aliases.zig          — old spellings of renamed rule ids
 ├── invariants.zig            — reconciles the two check classes (tests)
 ├── file_cache.zig            — per-file shared state (FileModel + LocalBindings)
 │
@@ -288,6 +289,13 @@ test "n sites" {
 On failure each helper dumps observed problems so the first
 failing test gives full context — no need for printf-recompile.
 
+When `check` belongs to a detector registered in `detectors.zig`,
+the helpers run it through `detectors.runOne` — the same path
+`runEscape` takes — with only that detector's own toggle enabled.
+So a rule's own fixtures fail if it emits an id other than its
+`Rules` declaration name, or if its body gates on some other
+rule's toggle.
+
 Lower-level `runRule(gpa, check, src)` + `freeProblems(gpa, &p)`
 are available for tests that need raw problem inspection.
 
@@ -330,11 +338,12 @@ A clean diff that adds a new rule without trace calls is fine.
    (the file name).  E.g., `fd-write-after-close` →
    `rules/fd_write_after_close.zig`.
 
-2. **Add the invariant** to `config.zig`:
+2. **Add the invariant** to `config.zig` — the rule id in
+   `snake_case`:
    ```zig
    pub const Invariant = enum {
        ...
-       my_rule_name,
+       my_rule_id,
    };
    ```
    Nothing else: `all_invariants` is derived from the enum with
@@ -366,7 +375,7 @@ A clean diff that adds a new rule without trace calls is fine.
        config: *const config_mod.Config,
        problems: *std.ArrayListUnmanaged(problem.Problem),
    ) !void {
-       if (!config_mod.isEnabled(config, .my_rule_name)) return;
+       _ = config; // the toggle is checked by `detectors.runOne`, not here
        _ = cache;  // delete if you use cache.localBindings / cache.fileModel
        // ... detection logic ...
    }
@@ -389,9 +398,24 @@ A clean diff that adds a new rule without trace calls is fine.
    ```
 
    The declaration name is the rule id — a quoted identifier, so
-   kebab-case needs no conversion — and the `detectors` dispatch table
-   plus the test refs are derived from it.  No separate id string to
-   keep in sync, and no edit to `lib.zig`.
+   kebab-case needs no conversion.  The `detectors` dispatch table,
+   each detector's `config.Invariant` tag (the id in `snake_case`; a
+   missing tag is a compile error) and the test refs are all derived
+   from it.  No edit to `lib.zig`.
+
+   The rule still spells its id once more, in `const R`, because it
+   writes `.rule_id = R` into each `Problem`.  That copy is checked:
+   `detectors.runOne` gates every detector on its own tag (so the
+   rule never calls `isEnabled` itself), and in Debug/ReleaseSafe and
+   test builds fails with `error.DetectorIdMismatch` if a detector
+   appends a problem whose `rule_id` is not its declaration name.
+   The rule's `expectFires` fixtures run through `runOne` (see
+   `testing.zig` above), so a stale `R` fails the rule's own tests.
+
+   **Renaming a rule** breaks `// zbc-disable-line: <old-id>`
+   comments and `--enable`/`--disable` lists.  Add the old spelling
+   to `rule_aliases.zig`; suppressions, `--enable`/`--disable` and
+   `--explain` resolve it to the new id.
 
 6. **Add to the rule catalog** in `rule_catalog.zig` (docs only — the
    catalog is not a dispatch list):

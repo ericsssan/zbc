@@ -41,7 +41,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .asymmetric_field_free)) return;
+    _ = config;
 
     const model = try cache.fileModel();
 

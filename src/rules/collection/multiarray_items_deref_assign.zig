@@ -37,7 +37,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .multiarray_items_deref_assign)) return;
+    _ = config;
     _ = cache;
 
     const tags = tree.tokens.items(.tag);

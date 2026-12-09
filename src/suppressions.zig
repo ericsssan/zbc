@@ -20,6 +20,7 @@
 //! string directly rather than `tree.tokens`.
 
 const std = @import("std");
+const rule_aliases = @import("rule_aliases.zig");
 const Ast = std.zig.Ast;
 
 /// A single suppression record.  Owned by the Suppressions storage.
@@ -113,7 +114,7 @@ pub fn parse(gpa: std.mem.Allocator, source: []const u8) !Suppressions {
             const stored: []const u8 = if (std.mem.eql(u8, id, "*"))
                 ""
             else
-                try a.dupe(u8, id);
+                try a.dupe(u8, rule_aliases.canonical(id));
             try entries.append(a, .{ .line = target_line, .rule_id = stored });
         }
         i = if (eol > 0) eol - 1 else eol;
@@ -173,6 +174,16 @@ test "parse: zbc-disable-next-line targets the next line" {
     defer s.deinit();
     try testing.expect(s.isSuppressed("my-rule", 3));
     try testing.expect(!s.isSuppressed("my-rule", 2));
+}
+
+test "parse: a renamed rule's old id still suppresses it" {
+    var s = try parse(testing.allocator,
+        \\fn f() void {
+        \\    _ = 1; // zbc-disable-line: recursive-parse-fn-without-stack-check
+        \\}
+    );
+    defer s.deinit();
+    try testing.expect(s.isSuppressed("recursive-parse-without-stack-check", 2));
 }
 
 test "parse: wildcard suppresses any rule" {

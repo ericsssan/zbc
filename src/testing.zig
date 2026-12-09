@@ -17,6 +17,7 @@ const Ast = std.zig.Ast;
 const config_mod = @import("config.zig");
 const problem = @import("problem.zig");
 const file_cache = @import("cache/file_cache.zig");
+const detectors = @import("detectors.zig");
 
 const Problem = problem.Problem;
 const FileCache = file_cache.FileCache;
@@ -24,15 +25,11 @@ const FileCache = file_cache.FileCache;
 /// Signature every rule's `check` fn satisfies.  `cache` provides
 /// amortized per-file state (FileModel, per-fn LocalBindings); rules
 /// that don't need it can ignore the parameter.
-pub const CheckFn = *const fn (
-    gpa: std.mem.Allocator,
-    tree: *const Ast,
-    cache: *FileCache,
-    config: *const config_mod.Config,
-    problems: *std.ArrayListUnmanaged(Problem),
-) anyerror!void;
+pub const CheckFn = detectors.Check;
 
-/// Parse `src` and run `check_fn` against the default config.
+/// Parse `src` and run `check_fn`.  A registered detector runs through
+/// `detectors.runOne` with only its own toggle enabled; anything else
+/// runs directly against the default config.
 /// Caller owns the returned list — pass to `freeProblems` to
 /// release.  Returns an empty list if the rule fires no problems.
 pub fn runRule(
@@ -47,8 +44,34 @@ pub fn runRule(
     var cache = FileCache.init(gpa, &tree);
     defer cache.deinit();
     var problems: std.ArrayListUnmanaged(Problem) = .empty;
-    try check_fn(gpa, &tree, &cache, &config_mod.Default, &problems);
+    errdefer freeProblems(gpa, &problems);
+    if (detectors.byCheck(check_fn)) |d| {
+        // A registered detector runs exactly as `runEscape` runs it —
+        // gated and id-checked — with only its own toggle on.  A rule
+        // that emits an id other than its declaration name, or gates
+        // on another rule's tag, fails its own fixtures.
+        const own = [_]config_mod.Invariant{d.invariant};
+        const only_own: config_mod.Config = .{ .enabled = &own };
+        try runRegistered(d, gpa, &tree, &cache, &only_own, &problems);
+    } else {
+        try check_fn(gpa, &tree, &cache, &config_mod.Default, &problems);
+    }
     return problems;
+}
+
+fn runRegistered(
+    d: detectors.Detector,
+    gpa: std.mem.Allocator,
+    tree: *const Ast,
+    cache: *FileCache,
+    config: *const config_mod.Config,
+    problems: *std.ArrayListUnmanaged(Problem),
+) !void {
+    detectors.runOne(d, gpa, tree, cache, config, problems) catch |err| {
+        if (err == error.DetectorIdMismatch)
+            detectors.reportMismatch(d.id, detectors.foreignId(d.id, problems.items).?);
+        return err;
+    };
 }
 
 /// Run `check_fn` against `src` with a custom config.  Used by
@@ -66,7 +89,12 @@ pub fn runRuleWithConfig(
     var cache = FileCache.init(gpa, &tree);
     defer cache.deinit();
     var problems: std.ArrayListUnmanaged(Problem) = .empty;
-    try check_fn(gpa, &tree, &cache, config, &problems);
+    errdefer freeProblems(gpa, &problems);
+    if (detectors.byCheck(check_fn)) |d| {
+        try runRegistered(d, gpa, &tree, &cache, config, &problems);
+    } else {
+        try check_fn(gpa, &tree, &cache, config, &problems);
+    }
     return problems;
 }
 

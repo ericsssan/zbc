@@ -48,7 +48,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .impossible_range_and)) return;
+    _ = config;
     _ = cache;
 
     const tags = tree.tokens.items(.tag);
