@@ -29,9 +29,6 @@ pub const Severity = problem_mod.Severity;
 pub const Verdict = problem_mod.Verdict;
 pub const Rule = rule_catalog_mod.Rule;
 pub const rule_catalog = rule_catalog_mod.all;
-pub const detectors = detectors_mod.detectors;
-pub const InvariantClass = invariants_mod.Class;
-pub const classOfRuleId = invariants_mod.classOfRuleId;
 pub const lookupRule = rule_catalog_mod.lookup;
 pub const trace = @import("trace.zig");
 pub fn analyzeEscape(
@@ -399,6 +396,7 @@ test {
     _ = invariants_mod;
     _ = file_cache_mod;
     _ = suppressions_mod;
+    _ = @import("rule_aliases.zig");
     _ = @import("model/fn_summary.zig");
     _ = @import("type_resolver.zig");
     _ = @import("ast/tokens.zig");

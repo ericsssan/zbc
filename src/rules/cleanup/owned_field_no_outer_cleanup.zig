@@ -34,7 +34,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(problem.Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .owned_field_no_outer_cleanup)) return;
+    _ = config;
 
     const model = try cache.fileModel();
 

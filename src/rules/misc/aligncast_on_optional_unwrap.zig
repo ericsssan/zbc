@@ -37,7 +37,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .aligncast_on_optional_unwrap)) return;
+    _ = config;
     try tokens.forEachFnCached(gpa, tree, cache, problems, checkBody);
 }
 

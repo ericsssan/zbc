@@ -59,7 +59,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .hashmap_getptr_rehash)) return;
+    _ = config;
     try tokens.forEachFnCached(gpa, tree, cache, problems, checkFn);
 }
 

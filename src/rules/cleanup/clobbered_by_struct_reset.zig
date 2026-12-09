@@ -32,7 +32,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .clobbered_by_struct_reset)) return;
+    _ = config;
 
     const model = try cache.fileModel();
 

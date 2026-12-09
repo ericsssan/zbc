@@ -67,7 +67,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .sentinel_strip_free_size_mismatch)) return;
+    _ = config;
     const Ctx = struct {
         cache: *file_cache_mod.FileCache,
         pub fn check(

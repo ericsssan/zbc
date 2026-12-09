@@ -50,7 +50,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .thread_spawn_local_pointer)) return;
+    _ = config;
     try tokens.forEachFnCached(gpa, tree, cache, problems, checkFn);
 }
 

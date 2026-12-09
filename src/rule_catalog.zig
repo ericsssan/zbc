@@ -8,6 +8,7 @@
 //! that every invariant is documented.
 
 const std = @import("std");
+const rule_aliases = @import("rule_aliases.zig");
 
 pub const Rule = struct {
     /// Stable kebab-case identifier.  Also the markdown filename
@@ -589,8 +590,10 @@ pub const all = [_]Rule{
 };
 
 /// Look up a rule by id.  Returns null on unknown id so callers can
-/// surface a useful error rather than panicking.
-pub fn lookup(id: []const u8) ?*const Rule {
+/// surface a useful error rather than panicking.  Old spellings of
+/// renamed ids (`rule_aliases.zig`) resolve to the current rule.
+pub fn lookup(raw: []const u8) ?*const Rule {
+    const id = rule_aliases.canonical(raw);
     for (&all) |*r| {
         if (std.mem.eql(u8, r.id, id)) return r;
     }
@@ -621,4 +624,9 @@ test "catalog: every body is non-empty and starts with `# <id>`" {
 test "catalog: lookup hits and misses" {
     try std.testing.expect(lookup("heap-use-after-free") != null);
     try std.testing.expect(lookup("not-a-real-rule") == null);
+}
+
+test "catalog: a renamed rule's old id resolves to the current entry" {
+    const r = lookup("recursive-parse-fn-without-stack-check").?;
+    try std.testing.expectEqualStrings("recursive-parse-without-stack-check", r.id);
 }

@@ -49,7 +49,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .overwrite_without_deinit)) return;
+    _ = config;
 
     const model = try cache.fileModel();
     var node_idx: u32 = 1;

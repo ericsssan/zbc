@@ -51,7 +51,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .slice_loop_reentrant_grow)) return;
+    _ = config;
     try cache.resolveTransitiveTakes();
     try tokens.forEachFnCached(gpa, tree, cache, problems, checkFn);
 }

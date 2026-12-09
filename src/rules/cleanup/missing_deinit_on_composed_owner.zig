@@ -36,7 +36,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(problem.Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .missing_deinit_on_composed_owner)) return;
+    _ = config;
 
     const model = try cache.fileModel();
 

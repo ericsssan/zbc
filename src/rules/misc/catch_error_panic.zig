@@ -59,7 +59,7 @@ pub fn check(
     config: *const config_mod.Config,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
-    if (!config_mod.isEnabled(config, .catch_error_panic)) return;
+    _ = config;
     _ = cache;
 
     var test_ranges: std.ArrayListUnmanaged(Range) = .empty;
