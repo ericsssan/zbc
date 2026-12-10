@@ -10,12 +10,19 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    # Backstop: a hang (e.g. #32) fails the job instead of running to
+    # GitHub's 6-hour limit.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0
       - run: zig build test --summary all
+      # Optimized builds turn some undefined behaviour that Debug's
+      # safety checks miss into wrong results or crashes (#33), and
+      # ReleaseFast is what users run.
+      - run: zig build test -Doptimize=ReleaseFast --summary all
       - run: zig build -Doptimize=ReleaseFast
       - name: Finding-regression check (tools/metrics)
         run: |
