@@ -11,7 +11,7 @@ const MatchedRoute = struct {
     // Two sibling fields with the SAME declared type.  Strong signal
     // they should be treated identically in the destructor.
     query_string_map: ?QueryStringMap = null,
-    param_map: ?QueryStringMap = null,
+    param_map: ?QueryStringMap = null, // zbc-expect: asymmetric-field-free
 
     // BUG: deinit handles query_string_map but forgets param_map.
     // Every MatchedRoute that lazily populates param_map leaks
@@ -27,7 +27,7 @@ const MatchedRoute = struct {
 // Control 1 — destructor handles both siblings.  Should NOT fire.
 const Good = struct {
     a: ?QueryStringMap = null,
-    b: ?QueryStringMap = null,
+    b: ?QueryStringMap = null, // zbc-expect-not: asymmetric-field-free
 
     pub fn deinit(this: *Good) void {
         if (this.a) |*m| m.deinit();
@@ -38,7 +38,7 @@ const Good = struct {
 // Control 2 — only one field of that type (no siblings).  Should
 // NOT fire even if not deinit'd.
 const Solo = struct {
-    a: ?QueryStringMap = null,
+    a: ?QueryStringMap = null, // zbc-expect-not: asymmetric-field-free
 
     pub fn deinit(_: *Solo) void {}
 };
@@ -48,7 +48,7 @@ const Solo = struct {
 // "wrong" — skip rather than FP.
 const BothMissing = struct {
     a: ?QueryStringMap = null,
-    b: ?QueryStringMap = null,
+    b: ?QueryStringMap = null, // zbc-expect-not: asymmetric-field-free
 
     pub fn deinit(_: *BothMissing) void {}
 };

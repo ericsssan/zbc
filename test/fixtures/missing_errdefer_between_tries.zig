@@ -17,7 +17,7 @@ const PathLike = struct {
 
 // Bug — should fire on `old_path`.
 pub fn renameBuggy(ctx: usize, arg1: usize, arg2: usize) !struct { old: PathLike, new: PathLike } {
-    const old_path = try PathLike.fromJS(ctx, arg1) orelse return error.Invalid;
+    const old_path = try PathLike.fromJS(ctx, arg1) orelse return error.Invalid; // zbc-expect: missing-errdefer-between-tries
     // ← missing: errdefer old_path.deinit();
     const new_path = try PathLike.fromJS(ctx, arg2) orelse return error.Invalid;
     return .{ .old = old_path, .new = new_path };
@@ -25,7 +25,7 @@ pub fn renameBuggy(ctx: usize, arg1: usize, arg2: usize) !struct { old: PathLike
 
 // Control 1 — errdefer registered immediately.  Should NOT fire.
 pub fn renameFixed(ctx: usize, arg1: usize, arg2: usize) !struct { old: PathLike, new: PathLike } {
-    var old_path = try PathLike.fromJS(ctx, arg1) orelse return error.Invalid;
+    var old_path = try PathLike.fromJS(ctx, arg1) orelse return error.Invalid; // zbc-expect-not: missing-errdefer-between-tries
     errdefer old_path.deinit();
     var new_path = try PathLike.fromJS(ctx, arg2) orelse return error.Invalid;
     errdefer new_path.deinit();
@@ -34,7 +34,7 @@ pub fn renameFixed(ctx: usize, arg1: usize, arg2: usize) !struct { old: PathLike
 
 // Control 2 — single `try` in scope, no second try to leak through.
 pub fn renameSingle(ctx: usize, arg1: usize) !PathLike {
-    const old_path = try PathLike.fromJS(ctx, arg1) orelse return error.Invalid;
+    const old_path = try PathLike.fromJS(ctx, arg1) orelse return error.Invalid; // zbc-expect-not: missing-errdefer-between-tries
     return old_path;
 }
 
@@ -48,7 +48,7 @@ const PlainValue = struct {
 };
 
 pub fn plainTries(ctx: usize) !u32 {
-    const a = try PlainValue.fromJS(ctx);
+    const a = try PlainValue.fromJS(ctx); // zbc-expect-not: missing-errdefer-between-tries
     const b = try PlainValue.fromJS(ctx);
     return a.n + b.n;
 }

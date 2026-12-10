@@ -34,7 +34,7 @@ pub fn initBuggy(allocator: std.mem.Allocator, desc: *const Descriptor) !*Pipeli
 
     for (0..desc.bind_group_layout_count) |i| {
         const layout: *BindGroupLayout = desc.bind_group_layouts.?[i];
-        layout.manager.reference();
+        layout.manager.reference(); // zbc-expect: unreleased-refs-on-error
         group_layouts[i] = layout;
     }
 
@@ -55,7 +55,7 @@ pub fn initFixed(allocator: std.mem.Allocator, desc: *const Descriptor) !*Pipeli
 
     for (0..desc.bind_group_layout_count) |i| {
         const layout: *BindGroupLayout = desc.bind_group_layouts.?[i];
-        layout.manager.reference();
+        layout.manager.reference(); // zbc-expect-not: unreleased-refs-on-error
         group_layouts[i] = layout;
         taken += 1;
     }
@@ -73,7 +73,7 @@ pub fn initNoTry(allocator: std.mem.Allocator, desc: *const Descriptor) !void {
     _ = allocator;
     for (0..desc.bind_group_layout_count) |i| {
         const layout: *BindGroupLayout = desc.bind_group_layouts.?[i];
-        layout.manager.reference();
+        layout.manager.reference(); // zbc-expect-not: unreleased-refs-on-error
     }
 }
 
@@ -82,6 +82,6 @@ pub fn initNoTry(allocator: std.mem.Allocator, desc: *const Descriptor) !void {
 pub fn initInfallible(desc: *const Descriptor) void {
     for (0..desc.bind_group_layout_count) |i| {
         const layout: *BindGroupLayout = desc.bind_group_layouts.?[i];
-        layout.manager.reference();
+        layout.manager.reference(); // zbc-expect-not: unreleased-refs-on-error
     }
 }

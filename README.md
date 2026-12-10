@@ -98,6 +98,9 @@ negative), please [open an issue](https://github.com/ericsssan/zbc/issues)
 with a minimal reproducer.  Both matter — FP reports drive suppression
 improvements, FN reports drive new rules and deeper inference.
 
+Precision and recall are measured per rule on a labeled corpus, and CI
+fails if recall drops; see [`tools/metrics/README.md`](tools/metrics/README.md).
+
 ## Suppressions
 
 Silence a false positive with a source comment:

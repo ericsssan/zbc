@@ -12,8 +12,8 @@ const SharedGrid = struct {
     // Bug — fires twice (codepoints AND glyphs leak the later try).
     pub fn initBuggy(alloc: std.mem.Allocator) !SharedGrid {
         var result: SharedGrid = .{ .codepoints = .empty, .glyphs = .empty };
-        try result.codepoints.ensureTotalCapacity(alloc, 128);
-        try result.glyphs.ensureTotalCapacity(alloc, 128);
+        try result.codepoints.ensureTotalCapacity(alloc, 128); // zbc-expect: missing-errdefer-on-out-param
+        try result.glyphs.ensureTotalCapacity(alloc, 128); // zbc-expect: missing-errdefer-on-out-param
         try reloadMetrics();
         return result;
     }
@@ -21,9 +21,9 @@ const SharedGrid = struct {
     // Control — interleaved errdefers.  Should NOT fire.
     pub fn initFixed(alloc: std.mem.Allocator) !SharedGrid {
         var result: SharedGrid = .{ .codepoints = .empty, .glyphs = .empty };
-        try result.codepoints.ensureTotalCapacity(alloc, 128);
+        try result.codepoints.ensureTotalCapacity(alloc, 128); // zbc-expect-not: missing-errdefer-on-out-param
         errdefer result.codepoints.deinit(alloc);
-        try result.glyphs.ensureTotalCapacity(alloc, 128);
+        try result.glyphs.ensureTotalCapacity(alloc, 128); // zbc-expect-not: missing-errdefer-on-out-param
         errdefer result.glyphs.deinit(alloc);
         try reloadMetrics();
         return result;

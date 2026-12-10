@@ -15,20 +15,20 @@ const Device = struct {
 
 // Bug — fires on `layout` (no defer release, no escape).
 pub fn buildBuggy(device: *Device, desc: anytype) void {
-    const layout = device.createPipelineLayout(desc);
+    const layout = device.createPipelineLayout(desc); // zbc-expect: unreleased-factory-handle
     _ = layout;
 }
 
 // Control 1 — defer-release.  Should NOT fire.
 pub fn buildFixed(device: *Device, desc: anytype) void {
-    const layout = device.createPipelineLayout(desc);
+    const layout = device.createPipelineLayout(desc); // zbc-expect-not: unreleased-factory-handle
     defer layout.release();
     _ = layout;
 }
 
 // Control 2 — returned.  Should NOT fire.
 pub fn buildReturned(device: *Device, desc: anytype) *Layout {
-    const layout = device.createPipelineLayout(desc);
+    const layout = device.createPipelineLayout(desc); // zbc-expect-not: unreleased-factory-handle
     return layout;
 }
 
@@ -36,7 +36,7 @@ pub fn buildReturned(device: *Device, desc: anytype) *Layout {
 const Renderer = struct {
     pipeline_layout: *Layout,
     pub fn setup(self: *Renderer, device: *Device, desc: anytype) void {
-        const layout = device.createPipelineLayout(desc);
+        const layout = device.createPipelineLayout(desc); // zbc-expect-not: unreleased-factory-handle
         self.pipeline_layout = layout;
     }
 };

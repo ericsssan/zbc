@@ -27,7 +27,7 @@ pub fn handleResultSet(statement: *Statement, header: Header) !void {
             for (statement.columns) |*column| {
                 column.deinit();
             }
-            std.heap.page_allocator.free(statement.columns);
+            std.heap.page_allocator.free(statement.columns); // zbc-expect: free-then-try-realloc
         }
         statement.columns = try std.heap.page_allocator.alloc(ColumnDefinition41, header.field_count);
         for (statement.columns) |*col| col.* = .{};

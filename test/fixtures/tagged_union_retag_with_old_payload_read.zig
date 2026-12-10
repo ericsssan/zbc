@@ -17,7 +17,7 @@ const Self = struct {
     pub fn advanceBuggy(self: *Self) void {
         self.state = .{
             .iterating = .{
-                .key_exclusive_next = self.state.loading_index.key_exclusive_next,
+                .key_exclusive_next = self.state.loading_index.key_exclusive_next, // zbc-expect: tagged-union-retag-with-old-payload-read
                 .values = 0,
             },
         };
@@ -26,14 +26,14 @@ const Self = struct {
     // Control 1 — read hoisted into a local.  Should NOT fire.
     pub fn advanceFixed(self: *Self) void {
         const key = self.state.loading_index.key_exclusive_next;
-        self.state = .{ .iterating = .{ .key_exclusive_next = key, .values = 0 } };
+        self.state = .{ .iterating = .{ .key_exclusive_next = key, .values = 0 } }; // zbc-expect-not: tagged-union-retag-with-old-payload-read
     }
 
     // Control 2 — same-tag retag (read and write same variant).
     // Should NOT fire.
     pub fn bumpInPlace(self: *Self) void {
         self.state = .{ .iterating = .{
-            .key_exclusive_next = self.state.iterating.key_exclusive_next,
+            .key_exclusive_next = self.state.iterating.key_exclusive_next, // zbc-expect-not: tagged-union-retag-with-old-payload-read
             .values = self.state.iterating.values + 1,
         } };
     }

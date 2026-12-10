@@ -25,7 +25,7 @@ pub const SegmentedArrayBuggy = struct {
         alloc.free(self.nodes);
     }
 
-    pub fn reset(self: *SegmentedArrayBuggy) void {
+    pub fn reset(self: *SegmentedArrayBuggy) void { // zbc-expect: reset-skips-pooled-resource-release
         self.node_count = 0;
     }
 
@@ -45,7 +45,7 @@ pub const SegmentedArrayFixed = struct {
         alloc.free(self.nodes);
     }
 
-    pub fn reset(self: *SegmentedArrayFixed, node_pool: *NodePool) void {
+    pub fn reset(self: *SegmentedArrayFixed, node_pool: *NodePool) void { // zbc-expect-not: reset-skips-pooled-resource-release
         for (self.nodes[0..self.node_count]) |node| node_pool.release(node);
         self.node_count = 0;
     }
@@ -85,7 +85,7 @@ pub const ScanBufferPool = struct {
         for (&self.scan_buffers) |*sb| sb.deinit(grid);
     }
 
-    pub fn reset(self: *ScanBufferPool) void {
+    pub fn reset(self: *ScanBufferPool) void { // zbc-expect-not: reset-skips-pooled-resource-release
         self.scan_buffer_used = 0;
     }
 

@@ -8,6 +8,16 @@ The fixtures double as integration-test inputs: run
 `./zig-out/bin/zbc test/fixtures/<rule>.zig` to verify the rule
 catches the synthetic bug.
 
+They are also the labeled corpus for `tools/metrics/accuracy.py`.
+Each line a rule should fire on ends in `// zbc-expect: <rule-id>`,
+and each control a rule should stay quiet on ends in
+`// zbc-expect-not: <rule-id>`.  Every finding without a matching
+`zbc-expect` counts as a false positive.  When you add or change a
+fixture, label it the same way and update the baseline; see
+[`tools/metrics/README.md`](../../tools/metrics/README.md).
+`assert_on_untrusted_input.zig` has no labels because its rule was
+removed (6eb0133), so any finding there counts as a false positive.
+
 ## Mapping to rule modules
 
 PR references throughout the codebase use the GitHub shorthand
