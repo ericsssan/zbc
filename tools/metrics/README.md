@@ -20,7 +20,10 @@ order-independent. Output:
 ```
 
 plus per-rule count deltas. Exit code is `0` when findings match the
-baseline and `1` when they differ — so it doubles as a CI gate.
+baseline and `1` when they differ — so it doubles as a CI gate. It is
+`2` on a harness error, including zbc crashing or running past
+`--timeout` seconds (default 300), so a hang fails CI instead of
+stalling it.
 
 ## Workflow
 
