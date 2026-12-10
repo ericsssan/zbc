@@ -17,11 +17,11 @@ fire-cases). True precision/recall needs a *labeled* corpus of real code
 the README.
 
 Usage:
-    regress.py [--corpus DIR] [--zbc PATH] [--baseline FILE]
+    regress.py [--corpus DIR] [--zbc PATH] [--baseline FILE] [--timeout SECS]
     regress.py --update           # (re)write the baseline from the corpus
 
 Exit code: 0 if findings match the baseline, 1 if they differ (CI gate),
-2 on a harness error.
+2 on a harness error (including zbc crashing or exceeding --timeout).
 """
 import argparse
 import json
@@ -34,11 +34,23 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 
 
-def run_zbc(zbc, corpus):
+def run_zbc(zbc, corpus, timeout):
     """Return the parsed SARIF document for `corpus`."""
-    # zbc prints to stderr (std.debug.print); merge streams.
-    r = subprocess.run([zbc, "--format=sarif", corpus],
-                       capture_output=True, text=True, cwd=REPO)
+    # zbc prints to stderr (std.debug.print); merge streams.  The timeout
+    # turns a hang (e.g. #32's unbounded recursion, which wedges a Debug
+    # build at 0% CPU) into a harness error instead of a stalled CI job.
+    try:
+        r = subprocess.run([zbc, "--format=sarif", corpus],
+                           capture_output=True, text=True, cwd=REPO,
+                           timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f"regress: zbc did not finish on {corpus} within {timeout} s "
+              "(hang?)", file=sys.stderr)
+        sys.exit(2)
+    if r.returncode < 0:
+        print(f"regress: zbc died with signal {-r.returncode} on {corpus}:\n"
+              f"{r.stderr[-2000:]}", file=sys.stderr)
+        sys.exit(2)
     blob = (r.stdout + r.stderr)
     i = blob.find("{")
     if i < 0:
@@ -76,12 +88,14 @@ def main():
     ap.add_argument("--zbc", default=os.path.join(REPO, "zig-out", "bin", "zbc"))
     ap.add_argument("--baseline", default=os.path.join(HERE, "baseline.json"))
     ap.add_argument("--update", action="store_true", help="write the baseline")
+    ap.add_argument("--timeout", type=float, default=300,
+                    help="seconds before a zbc run counts as hung (default 300)")
     args = ap.parse_args()
 
     if not os.path.exists(args.zbc):
         sys.exit(f"regress: zbc not built at {args.zbc} (run `zig build`)")
 
-    keys, counts = findings(run_zbc(args.zbc, args.corpus))
+    keys, counts = findings(run_zbc(args.zbc, args.corpus, args.timeout))
 
     if args.update:
         with open(args.baseline, "w") as f:
