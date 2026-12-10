@@ -64,6 +64,11 @@ pub const FileCache = struct {
     /// starts.  Shared across all function analyses in this file so
     /// cfg_builder's buildLineOffsets() runs at most once per file.
     line_offsets: []const u32 = &.{},
+    /// True for the throwaway cache `summaryByMethodCrossFile` builds
+    /// over a foreign file to resolve that file's own transitive takes.
+    /// Such a cache never builds another one, which caps the nesting of
+    /// `resolveTransitiveTakes` at one foreign file (issue #32).
+    is_foreign_scratch: bool = false,
 
     pub fn init(gpa: std.mem.Allocator, tree: *const Ast) FileCache {
         return .{ .gpa = gpa, .tree = tree };
@@ -1014,22 +1019,36 @@ pub const FileCache = struct {
         summary.may_grow_collections = direct.may_grow_collections;
         summary.may_invoke_gc = direct.may_invoke_gc;
         summary.may_run_on_any_thread = direct.may_run_on_any_thread;
-        // Transitive takes WITHIN the foreign file: if direct inference
-        // found nothing, the method may DELEGATE ownership to a same-file
-        // callee (`pub fn kill(self, g) { self.reallyFree(g); }`).  Run the
-        // foreign file's own same-file fixed-point propagation over a
-        // throwaway, PROJECT-LESS FileCache and read the method's resolved
-        // takes.  Project-less is the termination guarantee: with no
-        // project the foreign cache's own cross-file fallback is a no-op,
-        // so there is no mutual recursion.  Bounded to one foreign file —
-        // a foreign method that delegates across yet ANOTHER file is not
-        // followed (a deeper, cycle-guarded version is future work).
+        // Transitive takes: if direct inference found nothing, the method
+        // may DELEGATE ownership to a same-file callee
+        // (`pub fn kill(self, g) { self.reallyFree(g); }`).
         if (summary.takes_ownership_of == null) {
-            var fc = FileCache.init(self.gpa, rm.tree);
-            defer fc.deinit();
-            fc.resolveTransitiveTakes() catch {};
-            if (fc.summaryByMethod(type_name, method_name) catch null) |ts| {
-                summary.takes_ownership_of = ts.takes_ownership_of;
+            if (rm.tree == self.tree) {
+                // The "foreign" method is in THIS file: reached through a
+                // namespace-qualified type (`inner: ns.Inner` with
+                // `const ns = @This();`), which filterMayFreeFields always
+                // routes here.  This cache's own fixed point already holds
+                // its transitive takes.  Re-analysing this file in a
+                // throwaway cache would reach this same call again, without
+                // end (issue #32: a stack overflow, seen as a hang in Debug).
+                if (try self.summaryByMethod(type_name, method_name)) |own| {
+                    summary.takes_ownership_of = own.takes_ownership_of;
+                }
+            } else if (!self.is_foreign_scratch) {
+                // Run the foreign file's own same-file fixed-point
+                // propagation over a throwaway, project-less FileCache and
+                // read the method's resolved takes.  Bounded to one foreign
+                // file: the throwaway is marked `is_foreign_scratch` and
+                // never builds another, so a foreign method that delegates
+                // across yet ANOTHER file is not followed (a deeper,
+                // cycle-guarded version is future work).
+                var fc = FileCache.init(self.gpa, rm.tree);
+                defer fc.deinit();
+                fc.is_foreign_scratch = true;
+                fc.resolveTransitiveTakes() catch {};
+                if (fc.summaryByMethod(type_name, method_name) catch null) |ts| {
+                    summary.takes_ownership_of = ts.takes_ownership_of;
+                }
             }
         }
         if (self.project) |pc| pc.putMethodSummaryCache(
@@ -1986,4 +2005,79 @@ test "effect: may_grow propagates across @import via method call (#20)" {
     // collection in the imported file, so `run` inherits may_grow.
     const s = (try cache.summaryByName("run")).?;
     try std.testing.expect(s.may_grow_collections);
+}
+
+/// Fails the test binary (exit 1) if `done` isn't set within `limit_ms`.
+/// For tests whose failure mode is unbounded recursion: a Debug stack
+/// overflow can wedge the segfault handler at 0% CPU instead of
+/// exiting, which would hang CI rather than fail it.  Uses raw libc
+/// calls only (no Io, no std.debug locks), so a crashing thread that
+/// holds those can't stall it.
+const Watchdog = struct {
+    done: std.atomic.Value(bool) = .init(false),
+    limit_ms: u32,
+    msg: []const u8,
+
+    fn run(self: *Watchdog) void {
+        var waited_ms: u32 = 0;
+        while (waited_ms < self.limit_ms) : (waited_ms += 10) {
+            if (self.done.load(.acquire)) return;
+            const ts: std.c.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
+            _ = std.c.nanosleep(&ts, null);
+        }
+        if (self.done.load(.acquire)) return;
+        _ = std.c.write(2, self.msg.ptr, self.msg.len);
+        std.c._exit(1);
+    }
+};
+
+test "FileCache: resolveTransitiveTakes terminates on a namespace-qualified same-file field type (#32)" {
+    // `inner: ns.Inner` is namespace-qualified, so filterMayFreeFields
+    // routes `self.inner.deinit()` through summaryByMethodCrossFile,
+    // whose lookup finds `Inner` in THIS file.  That used to re-analyse
+    // this same file in a throwaway cache, which reached the same call
+    // again: unbounded recursion (stack overflow; a hang in Debug).
+    const gpa = std.testing.allocator;
+    var watchdog: Watchdog = .{
+        .limit_ms = 30_000,
+        .msg = "watchdog: resolveTransitiveTakes did not finish within 30 s (#32)\n",
+    };
+    const wd_thread = try std.Thread.spawn(.{}, Watchdog.run, .{&watchdog});
+    defer {
+        watchdog.done.store(true, .release);
+        wd_thread.join();
+    }
+
+    const src: [:0]const u8 =
+        \\const ns = @This();
+        \\pub const Inner = struct {
+        \\    pub fn deinit(self: *Inner, gpa: std.mem.Allocator) void {
+        \\        self.release(gpa);
+        \\    }
+        \\    fn release(self: *Inner, gpa: std.mem.Allocator) void {
+        \\        gpa.destroy(self);
+        \\    }
+        \\};
+        \\pub const Outer = struct {
+        \\    inner: ns.Inner,
+        \\    pub fn deinit(self: *Outer, gpa: std.mem.Allocator) void {
+        \\        self.inner.deinit(gpa);
+        \\    }
+        \\};
+    ;
+    var tree = try Ast.parse(gpa, src, .{});
+    defer tree.deinit(gpa);
+    var cache = FileCache.init(gpa, &tree);
+    defer cache.deinit();
+
+    try cache.resolveTransitiveTakes();
+
+    // The same-file answer comes from this cache's own fixed point:
+    // `Inner.deinit` takes self transitively (via `release`) ...
+    const xf = (try cache.summaryByMethodCrossFile("Inner", "deinit")).?;
+    try std.testing.expectEqual(@as(?u32, 0), xf.takes_ownership_of);
+    // ... so `Outer.deinit` keeps its `inner` field-free.
+    const outer = (try cache.summaryByMethod("Outer", "deinit")).?;
+    try std.testing.expectEqual(@as(usize, 1), outer.may_free_fields.len);
+    try std.testing.expectEqualStrings("inner", outer.may_free_fields[0].field);
 }
