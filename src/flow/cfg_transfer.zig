@@ -780,9 +780,15 @@ fn transferGap(
 /// Map an ExprKind (RHS classification) to the Origin it produces.
 /// Emits a fresh ArenaId for arena_init.  copy_of follows through to
 /// the source local's current origin.
+///
+/// `state` is mutable because arena_init / heap_alloc register the
+/// fresh resource in it.  It must not be `*const` + `@constCast`: Zig
+/// tells LLVM a `*const` parameter is read-only, so writing through it
+/// is undefined behaviour and optimized builds may keep using the
+/// caller's stale view of `state` (issue #33).
 fn originOfInit(
     ctx: Ctx,
-    state: *const AbstractState,
+    state: *AbstractState,
     kind: ExprKind,
     pos: cfg.SrcPos,
 ) !Origin {
@@ -797,8 +803,7 @@ fn originOfInit(
             // free back to the body's start; without this reset, the
             // fresh allocation would inherit that stale dead state and
             // spurious UAF would fire on later uses.
-            const mut_state: *AbstractState = @constCast(state);
-            try mut_state.arenas.put(ctx.gpa, info.id, .{
+            try state.arenas.put(ctx.gpa, info.id, .{
                 .state = .live,
                 .is_heap_allocated = info.is_heap_allocated,
             });
@@ -807,8 +812,7 @@ fn originOfInit(
         .stack_ref => |src_local| .{ .stack = src_local },
         .composite_borrow => |src_local| state.locals.get(src_local) orelse .plain,
         .heap_alloc => |info| blk: {
-            const mut_state: *AbstractState = @constCast(state);
-            try mut_state.heaps.put(ctx.gpa, info.id, .{
+            try state.heaps.put(ctx.gpa, info.id, .{
                 .state = .live,
                 .allocator_local = info.allocator_local,
             });
@@ -1356,6 +1360,9 @@ test "originOfInit: copy_of arena yields .arena_borrow" {
     try testing.expectEqual(aid, o.arena_borrow);
 }
 
+// Also the regression test for #33: with `state: *const` + @constCast
+// in originOfInit, optimized builds read a stale `state` here (a null
+// `get`, SIGBUS in ReleaseFast).  Only visible with -Doptimize=Release*.
 test "originOfInit: arena_init mints + registers live arena" {
     const gpa = testing.allocator;
     var state: AbstractState = .{};
