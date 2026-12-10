@@ -86,8 +86,7 @@ per-fn CFG and abstract interpretation:
   `missing-deinit-on-composed-owner`, `owned-field-no-outer-cleanup`,
   `deinit-order-violates-construction-dep`,
   `defer-and-errdefer-free-overlap`, `move-out-without-restore`
-- Concurrency / hardening: `publish-then-touch-self`,
-  `assert-on-untrusted-input`
+- Concurrency: `publish-then-touch-self`
 
 `zbc --explain <rule-id>` prints the rationale, canonical bug, and fix.
 
