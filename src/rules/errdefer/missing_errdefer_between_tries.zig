@@ -604,8 +604,8 @@ fn typeHasDeinitProject(
         return model.typeOrFileHasMethod(type_name, "deinit");
     }
     // Cross-file: scan @import("./...") declarations.
-    if (cache.findTypeAcrossImports(type_name)) |ti| {
-        return ti.hasMethod("deinit");
+    if (cache.findTypeAcrossImports(type_name)) |rt| {
+        return rt.type_info.hasMethod("deinit");
     }
     return true;
 }

@@ -156,9 +156,9 @@ pub const FileCache = struct {
     pub fn findTypeAcrossImports(
         self: *FileCache,
         name: []const u8,
-    ) ?*const file_model.TypeInfo {
+    ) ?ResolvedType {
         const model = self.fileModel() catch return null;
-        if (model.findType(name)) |ti| return ti;
+        if (model.findType(name)) |ti| return .{ .tree = self.tree, .type_info = ti };
         const pc = self.project orelse return null;
         if (self.file_path.len == 0) return null;
         // Primary: global type index.  Triggers buildTypeIndex on the first
@@ -168,8 +168,20 @@ pub const FileCache = struct {
             return findTypeViaImports(pc, self.tree, self.file_path, name, 4);
         };
         if (entries.len == 0) return null;
-        return entries[0].typeInfo();
+        return .{ .tree = entries[0].tree(), .type_info = entries[0].typeInfo() };
     }
+
+    /// Resolved cross-file type lookup result.  `type_info`'s token
+    /// indices (`name_token`, `body_first`/`body_last`, every field's
+    /// `type_first`/`type_last`, ...) index into `tree`, which is the
+    /// foreign file's tree when the type lives in another file.
+    /// Callers MUST read those tokens through this `tree`, never
+    /// their own: a foreign index is either out of bounds for the
+    /// local tree or points at an unrelated token.
+    pub const ResolvedType = struct {
+        tree: *const Ast,
+        type_info: *const file_model.TypeInfo,
+    };
 
     /// Resolved cross-file method lookup result.  When the method
     /// lives in a foreign file, `tree` points at THAT file's tree
@@ -1374,7 +1386,7 @@ fn findTypeViaImports(
     from_path: []const u8,
     name: []const u8,
     depth_left: u32,
-) ?*const file_model.TypeInfo {
+) ?FileCache.ResolvedType {
     if (depth_left == 0) return null;
     const tags = tree.tokens.items(.tag);
     var idx: u32 = 1;
@@ -1404,12 +1416,12 @@ fn findTypeViaImports(
             break :blk pc.modelForModuleImport(from_path, import_str) catch null;
         };
         const sub_model = sub_model_opt orelse continue;
-        if (sub_model.findType(name)) |ti| return ti;
         // Recover the Entry via fieldParentPtr (zero cost, no alloc, no lock).
         // sub_entry.abs_path is the resolved next_from for the recursive hop.
         const sub_entry: *const project_cache_mod.ProjectCache.Entry =
             @fieldParentPtr("model", sub_model);
-        if (findTypeViaImports(pc, &sub_entry.tree, sub_entry.abs_path, name, depth_left - 1)) |ti| return ti;
+        if (sub_model.findType(name)) |ti| return .{ .tree = &sub_entry.tree, .type_info = ti };
+        if (findTypeViaImports(pc, &sub_entry.tree, sub_entry.abs_path, name, depth_left - 1)) |rt| return rt;
     }
     return null;
 }

@@ -219,9 +219,9 @@ fn scanWrites(
                 // slice.  Handles \`field: AuthMethod\` where
                 // AuthMethod is an enum defined in another file.
                 if (model.fieldType(ty, field_name)) |ft| {
-                    if (cache.findTypeAcrossImports(ft)) |leaf_ti| {
-                        if (leaf_ti.kind == .enum_) continue;
-                        if (leaf_ti.kind == .struct_ and structOnlyHoldsPrimitivesOrPointers(tree, leaf_ti)) continue;
+                    if (cache.findTypeAcrossImports(ft)) |leaf| {
+                        if (leaf.type_info.kind == .enum_) continue;
+                        if (leaf.type_info.kind == .struct_ and structOnlyHoldsPrimitivesOrPointers(leaf.tree, leaf.type_info)) continue;
                     }
                 }
             }
@@ -478,13 +478,12 @@ fn rhsContainsCopyingCall(tree: *const Ast, start: Ast.TokenIndex, end: Ast.Toke
 /// and can't carry a borrowed slice from a deferred local — the
 /// out-param write through `<out>.<field> = <call>` where `<field>`
 /// has this shape can't dangle into a deferred local.
+/// `tree` must be the tree that declares `ti` (its field tokens
+/// index into it).
 fn structOnlyHoldsPrimitivesOrPointers(tree: *const Ast, ti: *const file_model.TypeInfo) bool {
     const tags = tree.tokens.items(.tag);
     if (ti.fields.len == 0) return false;
     for (ti.fields) |f| {
-        // TypeInfo may have been built from a foreign tree — token indices
-        // out of range for this tree means we can't inspect safely.
-        if (f.type_first >= tags.len or f.type_last >= tags.len) return false;
         var t = f.type_first;
         while (t <= f.type_last and tags[t] == .question_mark) : (t += 1) {}
         if (t > f.type_last) return false;
