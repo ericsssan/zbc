@@ -9,6 +9,9 @@ const Ast = std.zig.Ast;
 
 const cfg_mod = @import("cfg.zig");
 const cfg_builder = @import("cfg_builder.zig");
+const file_cache_mod = @import("../cache/file_cache.zig");
+const project_cache_mod = @import("../cache/project_cache.zig");
+const config_mod = @import("../config.zig");
 
 const Cfg = cfg_mod.Cfg;
 const BlockId = cfg_mod.BlockId;
@@ -1673,4 +1676,82 @@ test "else-if chain: multi-branch CFG, no lowering_gap for if constructs" {
             }
         }
     }
+}
+
+test "fixed-array undef reclassify reads a cross-file type's tokens from its own tree (#31)" {
+    // `Big` lives in a sibling file whose field tokens sit far past the
+    // end of the small consumer file.  `fieldHasFixedArrayType` used to
+    // index the CONSUMER's token tags with the foreign field's token
+    // indices: out of bounds here (a panic in safe builds), and a read
+    // of an unrelated token whenever the index happened to be in range.
+    const gpa = std.testing.allocator;
+    const tio = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // `.git` makes the tmp dir the project root, so the global type
+    // index covers exactly these two files.
+    try tmp.dir.createDir(tio, ".git", .default_dir);
+    try tmp.dir.writeFile(tio, .{
+        .sub_path = "big.zig",
+        .data =
+        \\pub const Big = struct {
+        \\    pad0: u64 = 0, pad1: u64 = 0, pad2: u64 = 0, pad3: u64 = 0,
+        \\    pad4: u64 = 0, pad5: u64 = 0, pad6: u64 = 0, pad7: u64 = 0,
+        \\    pad8: u64 = 0, pad9: u64 = 0, pad10: u64 = 0, pad11: u64 = 0,
+        \\    pad12: u64 = 0, pad13: u64 = 0, pad14: u64 = 0, pad15: u64 = 0,
+        \\    buf: [16]u8,
+        \\    bytes: []u8,
+        \\};
+        \\
+        ,
+    });
+    const consumer_src: [:0]const u8 =
+        \\const big = @import("big.zig");
+        \\fn f() void {
+        \\    var x: big.Big = .{ .buf = undefined, .bytes = undefined };
+        \\    _ = &x;
+        \\}
+        \\
+    ;
+    try tmp.dir.writeFile(tio, .{ .sub_path = "consumer.zig", .data = consumer_src });
+    const from_path = try std.fs.path.join(gpa, &.{
+        ".zig-cache", "tmp", &tmp.sub_path, "consumer.zig",
+    });
+    defer gpa.free(from_path);
+
+    var tree = try Ast.parse(gpa, consumer_src, .{});
+    defer tree.deinit(gpa);
+    var pc = project_cache_mod.ProjectCache.init(gpa, tio);
+    defer pc.deinit();
+    var cache = file_cache_mod.FileCache.init(gpa, &tree);
+    defer cache.deinit();
+    cache.setProject(&pc, from_path);
+
+    // Precondition: the foreign field's tokens really are past the end
+    // of the consumer's tree, i.e. the bug's trigger.
+    const big = cache.findTypeAcrossImports("Big").?;
+    try std.testing.expect(big.tree != &tree);
+    try std.testing.expect(big.type_info.findField("buf").?.type_first >= tree.tokens.len);
+
+    var fn_decl: ?Ast.Node.Index = null;
+    var node_idx: u32 = 1;
+    while (node_idx < tree.nodes.len) : (node_idx += 1) {
+        const node: Ast.Node.Index = @enumFromInt(node_idx);
+        if (tree.nodeTag(node) == .fn_decl) fn_decl = node;
+    }
+    var cfg = (try cfg_builder.lowerFunctionFull(gpa, &tree, fn_decl.?, &config_mod.Default, &cache)).?;
+    defer cfg.deinit(gpa);
+
+    // `buf: [16]u8 = undefined` leaves only contents undef (reclassified
+    // to .plain); `bytes: []u8 = undefined` stays .undef.
+    var buf_kind: ?ExprKind = null;
+    var bytes_kind: ?ExprKind = null;
+    for (cfg.blocks) |b| for (b.stmts) |st| {
+        if (st.kind != .field_assign) continue;
+        const fa = st.kind.field_assign;
+        if (std.mem.eql(u8, fa.name, "buf")) buf_kind = fa.rhs_kind;
+        if (std.mem.eql(u8, fa.name, "bytes")) bytes_kind = fa.rhs_kind;
+    };
+    try std.testing.expect(buf_kind.? == .plain);
+    try std.testing.expect(bytes_kind.? == .undef);
 }
