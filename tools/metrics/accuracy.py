@@ -195,14 +195,24 @@ def sha256_of(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
+def safe_segments(s, n=None):
+    """True if `s` is a relative path of ordinary segments: no empty,
+    `.` or `..` segment, and (when `n` is given) exactly `n` segments."""
+    parts = s.split("/")
+    return ((n is None or len(parts) == n)
+            and all(p not in ("", ".", "..") and re.fullmatch(r"[\w.+-]+", p)
+                    for p in parts))
+
+
 def fetch(entry, cache, offline):
     """Path of the pinned file in the cache, downloading it if needed.
-    The pinned sha256 is checked either way."""
+    The pinned sha256 is checked either way, and a download is only
+    written to the cache once it matches."""
     repo, rev, path = entry["repo"], entry["rev"], entry["path"]
-    if (not re.fullmatch(r"[\w.-]+/[\w.-]+", repo)
-            or not re.fullmatch(r"[0-9a-f]{40}", rev)
-            or ".." in path.split("/") or path.startswith("/")):
+    if (not safe_segments(repo, 2) or not safe_segments(path)
+            or not re.fullmatch(r"[0-9a-f]{40}", rev)):
         raise HarnessError(f"bad manifest entry: {repo} {rev} {path}")
+    want = entry["sha256"]
     local = os.path.join(cache, repo, rev, path)
     if not os.path.exists(local):
         if offline:
@@ -214,14 +224,19 @@ def fetch(entry, cache, offline):
                 data = r.read()
         except OSError as e:
             raise HarnessError(f"fetching {url}: {e}")
+        got = hashlib.sha256(data).hexdigest()
+        if got != want:
+            raise HarnessError(f"{url}: sha256 {got} does not match the "
+                               f"manifest's {want} (not cached)")
         os.makedirs(os.path.dirname(local), exist_ok=True)
-        with open(local + ".tmp", "wb") as f:
+        tmp = f"{local}.{os.getpid()}.tmp"
+        with open(tmp, "wb") as f:
             f.write(data)
-        os.replace(local + ".tmp", local)
+        os.replace(tmp, local)
     got = sha256_of(local)
-    if got != entry["sha256"]:
+    if got != want:
         raise HarnessError(f"{local}: sha256 {got} does not match the "
-                           f"manifest's {entry['sha256']}")
+                           f"manifest's {want} (delete the file to refetch it)")
     return local
 
 
@@ -446,6 +461,54 @@ def baseline_view(report, corpus):
     return {"corpus": corpus, **report}
 
 
+def print_changes(report, base, lost):
+    """List the findings that changed category since `base`."""
+    new_tp = sorted(set(report["items"]["tp"]) - set(base["items"]["tp"]),
+                    key=item_order)
+    fp_now = set(report["items"]["fp_known"] + report["items"]["fp_unlabeled"])
+    fp_was = set(base["items"]["fp_known"] + base["items"]["fp_unlabeled"])
+    for title, keys in (("newly caught (TP)", new_tp),
+                        ("new false positive(s)", sorted(fp_now - fp_was, key=item_order)),
+                        ("fixed false positive(s)", sorted(fp_was - fp_now, key=item_order)),
+                        ("LOST true positive(s)", lost)):
+        if keys:
+            print(f"\n{title}:")
+            for k in keys:
+                rule, where = k.split("\t")
+                print(f"    {where}  {rule}")
+
+
+def compare_baselines(old_path, new_path, allow):
+    """Fail if `new_path` (the baseline a change checks in) loses a true
+    positive or any recall that `old_path` (the base branch's) had.  This
+    is what stops a PR from weakening a rule and re-baselining in one go.
+    `allow` (the visible override) reports the drop without failing."""
+    with open(old_path) as fh:
+        old = json.load(fh)
+    with open(new_path) as fh:
+        new = json.load(fh)
+    lost, dropped = compare(new, old)
+    print(f"baseline {new_path} against {old_path}:")
+    print_table(new, old)
+    print_changes(new, old, lost)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as fh:
+            fh.write(markdown_summary(new, old, lost, dropped)
+                     .replace("(labeled corpus)", "baseline vs base branch", 1))
+    if not (lost or dropped):
+        print("\n✓ the baseline keeps every true positive and recall of the base")
+        return 0
+    what = (f"recall dropped in the checked-in baseline"
+            + (f" (rules: {', '.join(dropped)})" if dropped else ""))
+    if allow:
+        print(f"\n! {what}; allowed by the explicit override")
+        return 0
+    print(f"\n✗ {what}.  If this is intended, say why in the PR and add the "
+          "`accuracy-baseline-change` label (see tools/metrics/README.md).")
+    return 1
+
+
 # ── main ──────────────────────────────────────────────────────────────
 
 def main():
@@ -478,7 +541,14 @@ def main():
                     help="seconds before a zbc run counts as hung (default 300)")
     ap.add_argument("-j", "--jobs", type=int, default=4,
                     help="files analyzed in parallel (default 4)")
+    ap.add_argument("--compare-baselines", nargs=2, metavar=("OLD", "NEW"),
+                    help="don't run zbc; fail if baseline NEW lost a true "
+                         "positive or recall that baseline OLD had")
+    ap.add_argument("--allow-drop", action="store_true",
+                    help="with --compare-baselines, report a drop but exit 0")
     args = ap.parse_args()
+    if args.compare_baselines:
+        sys.exit(compare_baselines(*args.compare_baselines, args.allow_drop))
     if args.external and args.paths:
         ap.error("give either corpus paths or --external, not both")
     if args.external:
@@ -563,19 +633,7 @@ def main():
     lost, dropped = compare(report, base)
     print_table(report, base)
 
-    new_tp = sorted(set(report["items"]["tp"]) - set(base["items"]["tp"]),
-                    key=item_order)
-    fp_now = set(report["items"]["fp_known"] + report["items"]["fp_unlabeled"])
-    fp_was = set(base["items"]["fp_known"] + base["items"]["fp_unlabeled"])
-    for title, keys in (("newly caught (TP)", new_tp),
-                        ("new false positive(s)", sorted(fp_now - fp_was, key=item_order)),
-                        ("fixed false positive(s)", sorted(fp_was - fp_now, key=item_order)),
-                        ("LOST true positive(s)", lost)):
-        if keys:
-            print(f"\n{title}:")
-            for k in keys:
-                rule, where = k.split("\t")
-                print(f"    {where}  {rule}")
+    print_changes(report, base, lost)
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

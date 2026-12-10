@@ -145,8 +145,26 @@ class ExternalCache(unittest.TestCase):
             acc.load_external(self.manifest, self.cache, RULES, offline=True)
 
     def test_path_traversal_rejected(self):
-        self.write(dict(self.entry, path="../../etc/passwd"))
-        with self.assertRaisesRegex(acc.HarnessError, "bad manifest entry"):
+        for bad in ({"path": "../../etc/passwd"}, {"path": "src/./x.zig"},
+                    {"path": "/etc/passwd"}, {"path": "src//x.zig"},
+                    {"repo": "../evil"}, {"repo": "o/.."}, {"repo": "./r"},
+                    {"repo": "o/r/x"}):
+            self.write(dict(self.entry, **bad))
+            with self.assertRaisesRegex(acc.HarnessError, "bad manifest entry",
+                                        msg=str(bad)):
+                acc.load_external(self.manifest, self.cache, RULES, offline=True)
+
+    def test_bad_download_is_not_cached(self):
+        from unittest import mock
+        import io
+        self.write(self.entry)  # pinned sha256 is all zeros: never matches
+        with mock.patch.object(acc.urllib.request, "urlopen",
+                               return_value=io.BytesIO(b"tampered")):
+            with self.assertRaisesRegex(acc.HarnessError, "not cached"):
+                acc.load_external(self.manifest, self.cache, RULES, offline=False)
+        self.assertFalse(os.path.exists(
+            os.path.join(self.cache, "o/r", "a" * 40, "src/x.zig")))
+        with self.assertRaisesRegex(acc.HarnessError, "not in cache"):
             acc.load_external(self.manifest, self.cache, RULES, offline=True)
 
 
@@ -177,6 +195,55 @@ class Compare(unittest.TestCase):
         cur = report(x=({("rule-a", 1), ("rule-a", 2), ("rule-a", 3)}, set(),
                         {("rule-a", 1), ("rule-a", 2), ("rule-b", 7)}))
         self.assertEqual(acc.compare(cur, self.base), ([], []))
+
+
+class CompareBaselines(unittest.TestCase):
+    """The CI guard that compares a PR's checked-in baseline with the base
+    branch's, so weakening a rule and re-baselining in one PR still fails."""
+    old = report(x=({("rule-a", 1), ("rule-a", 2)}, set(),
+                    {("rule-a", 1), ("rule-a", 2)}))
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def run_guard(self, new, allow=False):
+        paths = []
+        for name, data in (("old.json", self.old), ("new.json", new)):
+            paths.append(os.path.join(self.dir, name))
+            with open(paths[-1], "w") as f:
+                json.dump(data, f)
+        with open(os.devnull, "w") as devnull:
+            saved, sys.stdout = sys.stdout, devnull
+            try:
+                return acc.compare_baselines(*paths, allow)
+            finally:
+                sys.stdout = saved
+
+    def test_unchanged_passes(self):
+        self.assertEqual(self.run_guard(self.old), 0)
+
+    def test_rebaselined_weakening_fails(self):
+        # The PR's rule change stops catching line 2 and its new baseline
+        # records that: the PR's own run would pass, this guard must not.
+        new = report(x=({("rule-a", 1), ("rule-a", 2)}, set(), {("rule-a", 1)}))
+        self.assertEqual(self.run_guard(new), 1)
+
+    def test_dropping_the_label_fails_too(self):
+        new = report(x=({("rule-a", 1)}, set(), {("rule-a", 1)}))
+        self.assertEqual(self.run_guard(new), 1)
+
+    def test_override_reports_but_passes(self):
+        new = report(x=({("rule-a", 1), ("rule-a", 2)}, set(), {("rule-a", 1)}))
+        self.assertEqual(self.run_guard(new, allow=True), 0)
+
+    def test_improvement_passes(self):
+        new = report(x=({("rule-a", 1), ("rule-a", 2), ("rule-a", 3)}, set(),
+                        {("rule-a", 1), ("rule-a", 2), ("rule-a", 3)}))
+        self.assertEqual(self.run_guard(new), 0)
 
 
 class HarnessErrors(unittest.TestCase):

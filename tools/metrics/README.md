@@ -66,7 +66,7 @@ on the same site). Nothing is vendored. `--external` downloads each file
 from `raw.githubusercontent.com` into a cache outside the repo
 (`$ZBC_CORPUS_CACHE`, default `~/.cache/zbc-corpus`). It checks the
 pinned sha256 on every run, so a moved revision or a corrupted file is
-caught. Each entry records the upstream licence (MIT or Apache-2.0). The
+caught. A download that fails the check is never written to the cache. Each entry records the upstream licence (MIT or Apache-2.0). The
 files are only read, never redistributed.
 
 External files are **open-world** by default: only labeled lines are
@@ -132,6 +132,51 @@ same rule still fails. (2) also catches new `zbc-expect` labels that zbc
 misses. That isn't a regression in zbc, but it lowers recall, so it
 should be acknowledged with a baseline update in the same PR.
 
+### The baseline can't be lowered quietly
+
+That check compares zbc with the baseline the change itself checks in.
+On its own it would let a PR weaken a rule, run `--update-baseline`, and
+pass. So a second workflow, `.github/workflows/accuracy-baseline.yml`,
+compares the checked-in `accuracy_baseline.json` with the one on the
+base revision:
+
+```
+python3 tools/metrics/accuracy.py --compare-baselines OLD NEW
+```
+
+It applies the same two rules (no lost TP, no lower recall per rule or
+overall) to the two baseline files, prints the per-rule deltas and the
+findings that changed category, and needs no Zig, so it takes seconds.
+
+- **On a PR** the base is the base branch tip the PR is merged onto (the
+  first parent of the merge commit CI checks out).
+- **On a push to main** the base is main as it was before the push. A PR
+  that was merged with the override passes; so does a direct push whose
+  commits carry the override trailer. A direct push that lowers the
+  baseline without one fails on main, which is what should happen: it
+  would have failed as a PR.
+- If the base has no baseline yet (the PR that adds it), the check is
+  skipped.
+
+**Override for an intended drop.** When recall is meant to go down (a
+label was wrong, a fixture changed, a rule is narrowed on purpose to cut
+false positives), make it visible:
+
+- on a PR, add the **`accuracy-baseline-change`** label and say why in
+  the PR. The workflow re-runs when labels change, still prints every
+  lost TP and recall drop, and passes;
+- on a direct push to main, add a commit trailer
+  `Accuracy-Baseline-Change: <reason>`.
+
+Moving a labeled line (for example, editing a fixture above it) changes
+its key, so it shows up as a lost TP plus a new one. Use the override
+and say so.
+
+The workflow runs the comparison code from the change itself, so a PR
+could also edit the workflow or the harness to disable it. Review
+changes under `tools/metrics/` and `.github/workflows/` with that in
+mind.
+
 Precision is reported but **not gated**, for now:
 
 - New false positives on the fixtures already fail CI through
@@ -162,7 +207,8 @@ python3 tools/metrics/accuracy.py --external --update-baseline
 Commit the baseline files with the change. Their diff is the record of
 what moved: per-rule counts and the exact findings that changed
 category. If recall goes down on purpose (a label was wrong, or a rule is
-narrowed to cut FPs), say so in the PR.
+narrowed to cut FPs), say so in the PR and add the
+`accuracy-baseline-change` label, or the baseline guard above fails.
 
 When the numbers improve without a baseline update, the gate passes but
 says so. Update the baseline anyway, or a later regression back to the
