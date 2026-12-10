@@ -119,19 +119,21 @@ fn xPtrFieldIsNonSentinel(
     const fn_decl = enclosingFnDecl(tree, x_token) orelse return false;
     const model = cache.fileModel() catch return false;
     const type_name = bindingTypeName(tree, model, fn_decl, x_name) orelse return false;
-    const ti = model.findType(type_name) orelse blk: {
-        break :blk cache.findTypeAcrossImports(type_name) orelse return false;
-    };
-    const ptr_field = ti.findField("ptr") orelse return false;
+    // Same-file types first, then the cross-file index.
+    const rt = cache.findTypeAcrossImports(type_name) orelse return false;
+    const ptr_field = rt.type_info.findField("ptr") orelse return false;
     // Sentinel check: type tokens start with `[` `*`.  If the next
     // token is `:`, it's sentinel-terminated.  If it's `]`, it's
     // non-sentinel.  Anything else (numeric arrays etc.) doesn't
-    // match the rule's pattern anyway — let the rule fire.
+    // match the rule's pattern anyway — let the rule fire.  The
+    // field's tokens belong to the tree that declares the type,
+    // which may be another file's.
+    const ti_tags = rt.tree.tokens.items(.tag);
     const t = ptr_field.type_first;
     if (t + 2 > ptr_field.type_last) return false;
-    if (tags[t] != .l_bracket) return false;
-    if (tags[t + 1] != .asterisk) return false;
-    return tags[t + 2] == .r_bracket;
+    if (ti_tags[t] != .l_bracket) return false;
+    if (ti_tags[t + 1] != .asterisk) return false;
+    return ti_tags[t + 2] == .r_bracket;
 }
 
 /// Find the fn_decl AST node enclosing a given token by walking

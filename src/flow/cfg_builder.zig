@@ -5556,6 +5556,10 @@ const Builder = struct {
     /// Resolves the path through the file model + cross-file index
     /// (via the cache).  Returns false when any step fails — caller
     /// then keeps the original `.undef` classification.
+    ///
+    /// Each step's type may live in a different file, so field type
+    /// tokens are read through the tree that owns that type (`cur.tree`),
+    /// not `self.tree` (issue #31).
     fn fieldHasFixedArrayType(
         self: *Builder,
         parent: LocalId,
@@ -5563,20 +5567,16 @@ const Builder = struct {
     ) bool {
         const cache = self.cache orelse return false;
         const parent_ty = self.locals.items[@intFromEnum(parent)].type_name orelse return false;
-        const model = cache.fileModel() catch return false;
-        var cur_ti = model.findType(parent_ty) orelse blk: {
-            // Fall back to the cross-file index for the root type.
-            break :blk cache.findTypeAcrossImports(parent_ty) orelse return false;
-        };
-        const tree = self.tree;
-        const tags = tree.tokens.items(.tag);
+        // Same-file types first, then the cross-file index.
+        var cur = cache.findTypeAcrossImports(parent_ty) orelse return false;
         var rest = path;
         // Walk the dotted path one segment at a time, descending
         // into nested field types as we go.
         while (rest.len > 0) {
+            const tags = cur.tree.tokens.items(.tag);
             const dot_at = std.mem.indexOfScalar(u8, rest, '.');
             const seg = if (dot_at) |i| rest[0..i] else rest;
-            const field = cur_ti.findField(seg) orelse return false;
+            const field = cur.type_info.findField(seg) orelse return false;
             const remainder = if (dot_at) |i| rest[i + 1 ..] else "";
             if (remainder.len == 0) {
                 // Last segment: check the field's type tokens for
@@ -5601,11 +5601,8 @@ const Builder = struct {
                 return tags[t + 1] != .r_bracket and tags[t + 1] != .asterisk;
             }
             // Descend into the field's TYPE for the next segment.
-            // baseTypeName + findType (or cross-file lookup).
-            const inner_name = baseTypeNameOfField(tree, field) orelse return false;
-            cur_ti = model.findType(inner_name) orelse blk: {
-                break :blk cache.findTypeAcrossImports(inner_name) orelse return false;
-            };
+            const inner_name = baseTypeNameOfField(cur.tree, field) orelse return false;
+            cur = cache.findTypeAcrossImports(inner_name) orelse return false;
             rest = remainder;
         }
         return false;

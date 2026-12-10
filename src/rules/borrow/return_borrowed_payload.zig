@@ -41,6 +41,7 @@ const fnProto = tokens.fnProto;
 const bodyOf = tokens.bodyOf;
 
 const Problem = problem_mod.Problem;
+const ResolvedType = file_cache_mod.FileCache.ResolvedType;
 const Pos = problem_mod.Pos;
 
 pub fn check(
@@ -116,7 +117,7 @@ fn scrutineeUnionType(
     cache: *file_cache_mod.FileCache,
     start: Ast.TokenIndex,
     end: Ast.TokenIndex,
-) ?*const @import("../../model/file_model.zig").TypeInfo {
+) ?ResolvedType {
     const tags = tree.tokens.items(.tag);
     if (start > end) return null;
     // Handle `<ident>.*` (deref).  Zig lexes `.*` as one token,
@@ -144,7 +145,7 @@ fn resolveLocalTypeAsUnion(
     cache: *file_cache_mod.FileCache,
     ident_tok: Ast.TokenIndex,
     ident: []const u8,
-) ?*const @import("../../model/file_model.zig").TypeInfo {
+) ?ResolvedType {
     const fn_decl = enclosingFnDecl(tree, ident_tok) orelse return null;
     var proto_buf: [1]Ast.Node.Index = undefined;
     const proto = tokens.fnProto(tree, &proto_buf, fn_decl) orelse return null;
@@ -154,12 +155,10 @@ fn resolveLocalTypeAsUnion(
         if (!std.mem.eql(u8, tree.tokenSlice(nt), ident)) continue;
         const type_node = p.type_expr orelse return null;
         const type_name = baseTypeNameOfNode(tree, type_node) orelse return null;
-        const model = cache.fileModel() catch return null;
-        const ti = model.findType(type_name) orelse blk: {
-            break :blk cache.findTypeAcrossImports(type_name) orelse return null;
-        };
-        if (ti.kind != .union_) return null;
-        return ti;
+        // Same-file types first, then the cross-file index.
+        const rt = cache.findTypeAcrossImports(type_name) orelse return null;
+        if (rt.type_info.kind != .union_) return null;
+        return rt;
     }
     return null;
 }
@@ -209,14 +208,15 @@ fn baseTypeNameOfNode(tree: *const Ast, type_node: Ast.Node.Index) ?[]const u8 {
 /// True iff the union variant `tag_name`'s declared payload type
 /// is a pointer (`*T` / `?*T`).  Pointer payloads in a switch arm
 /// `.tag => |v| v` are STABLE — `v` IS the pointer, returning it
-/// doesn't borrow from any caller input.
+/// doesn't borrow from any caller input.  The payload tokens are
+/// read through `un.tree`, the tree that declares the union (it may
+/// be another file's).
 fn unionVariantHasPointerPayload(
-    tree: *const Ast,
-    un_ti: *const @import("../../model/file_model.zig").TypeInfo,
+    un: ResolvedType,
     tag_name: []const u8,
 ) bool {
-    const field = un_ti.findField(tag_name) orelse return false;
-    const tags = tree.tokens.items(.tag);
+    const field = un.type_info.findField(tag_name) orelse return false;
+    const tags = un.tree.tokens.items(.tag);
     var t: Ast.TokenIndex = field.type_first;
     while (t <= field.type_last) : (t += 1) {
         if (tags[t] == .question_mark) continue;
@@ -228,7 +228,7 @@ fn unionVariantHasPointerPayload(
 fn checkSwitchArms(
     gpa: std.mem.Allocator,
     tree: *const Ast,
-    scrut_union: ?*const @import("../../model/file_model.zig").TypeInfo,
+    scrut_union: ?ResolvedType,
     start: Ast.TokenIndex,
     end: Ast.TokenIndex,
     problems: *std.ArrayListUnmanaged(Problem),
@@ -285,7 +285,7 @@ fn checkSwitchArms(
         // pointer.  Returning it bare doesn't borrow from any
         // caller input — it returns the cached heap pointer.
         if (is_bare and scrut_union != null and
-            unionVariantHasPointerPayload(tree, scrut_union.?, tag_name))
+            unionVariantHasPointerPayload(scrut_union.?, tag_name))
         {
             is_bare = false;
         }
