@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Tests for accuracy.py: label parsing, scoring, the baseline gate, and
+the harness-error paths (crash, hang, unanalyzable file, parse error).
+
+Run: python3 tools/metrics/test_accuracy.py
+"""
+import hashlib
+import json
+import os
+import shutil
+import stat
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import accuracy as acc  # noqa: E402
+
+RULES = {"rule-a", "rule-b", "rule-c"}
+
+
+def labels(text):
+    return acc.parse_labels("f.zig", text, RULES)
+
+
+class ParseLabels(unittest.TestCase):
+    def test_expect_and_expect_not(self):
+        e, n = labels("a(); // zbc-expect: rule-a\n"
+                      "b(); // zbc-expect-not: rule-b, rule-c\n")
+        self.assertEqual(e, {("rule-a", 1)})
+        self.assertEqual(n, {("rule-b", 2), ("rule-c", 2)})
+
+    def test_label_after_another_comment(self):
+        e, _ = labels("a(); // old note // zbc-expect: rule-a\n")
+        self.assertEqual(e, {("rule-a", 1)})
+
+    def test_rule_list_stops_at_next_comment(self):
+        e, _ = labels("a(); // zbc-expect: rule-a // trailing note\n")
+        self.assertEqual(e, {("rule-a", 1)})
+
+    def test_unknown_rule_is_an_error(self):
+        with self.assertRaisesRegex(acc.HarnessError, "unknown rule id `rule-z`"):
+            labels("a(); // zbc-expect: rule-z\n")
+
+    def test_malformed_label_is_an_error(self):
+        with self.assertRaisesRegex(acc.HarnessError, "malformed label"):
+            labels("a(); // zbc-expect rule-a\n")
+        with self.assertRaisesRegex(acc.HarnessError, "empty rule id"):
+            labels("a(); // zbc-expect: rule-a,\n")
+
+    def test_expect_and_expect_not_on_same_line_is_an_error(self):
+        with self.assertRaisesRegex(acc.HarnessError, "both expect and expect-not"):
+            labels("a(); // zbc-expect: rule-a // zbc-expect-not: rule-a\n")
+
+
+def report(**files):
+    """files: name -> (expect, expect_not, found) as sets of (rule, line)."""
+    return acc.score({f"{k}.zig": v for k, v in files.items()})
+
+
+class Score(unittest.TestCase):
+    def test_counts(self):
+        r = report(x=({("rule-a", 1), ("rule-a", 5)},   # expect
+                      {("rule-a", 9)},                  # expect-not
+                      {("rule-a", 1), ("rule-a", 9), ("rule-b", 3)}))
+        self.assertEqual(r["items"]["tp"], ["rule-a\tx.zig:1"])
+        self.assertEqual(r["items"]["fn"], ["rule-a\tx.zig:5"])
+        self.assertEqual(r["items"]["fp_known"], ["rule-a\tx.zig:9"])
+        self.assertEqual(r["items"]["fp_unlabeled"], ["rule-b\tx.zig:3"])
+        a = r["rules"]["rule-a"]
+        self.assertEqual((a["tp"], a["fp"], a["fn"]), (1, 1, 1))
+        self.assertEqual((a["precision"], a["recall"]), (0.5, 0.5))
+        b = r["rules"]["rule-b"]
+        self.assertEqual((b["precision"], b["recall"]), (0.0, None))
+        o = r["overall"]
+        self.assertEqual((o["tp"], o["fp"], o["fn"]), (1, 2, 1))
+
+    def test_labeled_rule_with_no_outcome_still_listed(self):
+        r = report(x=(set(), {("rule-c", 2)}, set()))
+        self.assertEqual(r["rules"]["rule-c"]["recall"], None)
+
+    def test_items_sort_by_numeric_line(self):
+        r = report(x=({("rule-a", 10), ("rule-a", 9)}, set(),
+                      {("rule-a", 10), ("rule-a", 9)}))
+        self.assertEqual(r["items"]["tp"], ["rule-a\tx.zig:9", "rule-a\tx.zig:10"])
+
+
+class OpenWorld(unittest.TestCase):
+    def test_unlabeled_findings_are_not_false_positives(self):
+        r = acc.score({"ext.zig": ({("rule-a", 1)}, {("rule-a", 9)},
+                                   {("rule-a", 1), ("rule-a", 9), ("rule-b", 3)},
+                                   False)})
+        self.assertEqual(r["items"]["fp_known"], ["rule-a\text.zig:9"])
+        self.assertEqual(r["items"]["fp_unlabeled"], [])
+        self.assertEqual(r["items"]["unlabeled"], ["rule-b\text.zig:3"])
+        self.assertNotIn("rule-b", r["rules"])
+        self.assertEqual(r["overall"]["fp"], 1)
+
+
+class ExternalCache(unittest.TestCase):
+    entry = {"repo": "o/r", "rev": "a" * 40, "path": "src/x.zig",
+             "sha256": "0" * 64, "expect": [{"rule": "rule-a", "line": 1}]}
+
+    def setUp(self):
+        self.cache = tempfile.mkdtemp()
+        self.manifest = os.path.join(self.cache, "m.json")
+
+    def tearDown(self):
+        shutil.rmtree(self.cache)
+
+    def write(self, entry, content=None):
+        with open(self.manifest, "w") as f:
+            json.dump({"files": [entry]}, f)
+        if content is not None:
+            p = os.path.join(self.cache, "o/r", "a" * 40, "src/x.zig")
+            os.makedirs(os.path.dirname(p))
+            with open(p, "w") as f:
+                f.write(content)
+
+    def test_offline_and_missing(self):
+        self.write(self.entry)
+        with self.assertRaisesRegex(acc.HarnessError, "not in cache"):
+            acc.load_external(self.manifest, self.cache, RULES, offline=True)
+
+    def test_sha_mismatch(self):
+        self.write(self.entry, "pub fn f() void {}\n")
+        with self.assertRaisesRegex(acc.HarnessError, "does not match"):
+            acc.load_external(self.manifest, self.cache, RULES, offline=True)
+
+    def test_good_entry_and_bad_line(self):
+        text = "pub fn f() void {}\n"
+        good = dict(self.entry, sha256=hashlib.sha256(text.encode()).hexdigest())
+        self.write(good, text)
+        [e] = acc.load_external(self.manifest, self.cache, RULES, offline=True)
+        self.assertEqual(e["expect"], {("rule-a", 1)})
+        self.assertFalse(e["closed"])
+        with open(self.manifest, "w") as f:
+            json.dump({"files": [dict(good, closed=True)]}, f)
+        [e] = acc.load_external(self.manifest, self.cache, RULES, offline=True)
+        self.assertTrue(e["closed"])
+        os.remove(self.manifest)
+        with open(self.manifest, "w") as f:
+                json.dump({"files": [dict(good, expect=[{"rule": "rule-a", "line": 99}])]}, f)
+        with self.assertRaisesRegex(acc.HarnessError, "outside the file"):
+            acc.load_external(self.manifest, self.cache, RULES, offline=True)
+
+    def test_path_traversal_rejected(self):
+        self.write(dict(self.entry, path="../../etc/passwd"))
+        with self.assertRaisesRegex(acc.HarnessError, "bad manifest entry"):
+            acc.load_external(self.manifest, self.cache, RULES, offline=True)
+
+
+class Compare(unittest.TestCase):
+    base = report(x=({("rule-a", 1), ("rule-a", 2), ("rule-a", 3)}, set(),
+                     {("rule-a", 1), ("rule-a", 2)}))
+
+    def test_same_is_clean(self):
+        self.assertEqual(acc.compare(self.base, self.base), ([], []))
+
+    def test_lost_tp_caught_even_when_recall_is_unchanged(self):
+        # A suppression kills line 2 while an unrelated change catches
+        # line 3: recall stays 2/3, but a true positive was lost.
+        cur = report(x=({("rule-a", 1), ("rule-a", 2), ("rule-a", 3)}, set(),
+                        {("rule-a", 1), ("rule-a", 3)}))
+        lost, dropped = acc.compare(cur, self.base)
+        self.assertEqual(lost, ["rule-a\tx.zig:2"])
+        self.assertEqual(dropped, [])
+
+    def test_recall_drop_from_new_missed_label(self):
+        cur = report(x=({("rule-a", 1), ("rule-a", 2), ("rule-a", 3),
+                         ("rule-a", 4)}, set(), {("rule-a", 1), ("rule-a", 2)}))
+        lost, dropped = acc.compare(cur, self.base)
+        self.assertEqual(lost, [])
+        self.assertEqual(dropped, ["OVERALL", "rule-a"])
+
+    def test_precision_drop_does_not_gate(self):
+        cur = report(x=({("rule-a", 1), ("rule-a", 2), ("rule-a", 3)}, set(),
+                        {("rule-a", 1), ("rule-a", 2), ("rule-b", 7)}))
+        self.assertEqual(acc.compare(cur, self.base), ([], []))
+
+
+class HarnessErrors(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.src = os.path.join(self.dir, "x.zig")
+        with open(self.src, "w") as f:
+            f.write("pub fn main() void {}\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def fake_zbc(self, body):
+        p = os.path.join(self.dir, "zbc")
+        with open(p, "w") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(p, os.stat(p).st_mode | stat.S_IEXEC)
+        return p
+
+    def test_crash(self):
+        zbc = self.fake_zbc("kill -SEGV $$")
+        with self.assertRaisesRegex(acc.HarnessError, "died with signal"):
+            acc.run_zbc(zbc, self.src, 10)
+
+    def test_hang(self):
+        zbc = self.fake_zbc("sleep 5")
+        with self.assertRaisesRegex(acc.HarnessError, "did not finish"):
+            acc.run_zbc(zbc, self.src, 0.5)
+
+    def test_cannot_analyze(self):
+        zbc = self.fake_zbc('echo "zbc: cannot analyze $2: FileNotFound" >&2; '
+                            'echo \'{"runs":[{"results":[]}]}\' >&2; exit 1')
+        with self.assertRaisesRegex(acc.HarnessError, "cannot analyze"):
+            acc.run_zbc(zbc, self.src, 10)
+
+    def test_no_sarif(self):
+        zbc = self.fake_zbc("echo nothing")
+        with self.assertRaisesRegex(acc.HarnessError, "no SARIF"):
+            acc.run_zbc(zbc, self.src, 10)
+
+    def test_findings_read_from_sarif(self):
+        sarif = ('{"runs":[{"results":[{"ruleId":"rule-a","locations":[{'
+                 '"physicalLocation":{"artifactLocation":{"uri":"x.zig"},'
+                 '"region":{"startLine":4,"startColumn":2}}}]}]}]}')
+        zbc = self.fake_zbc(f"echo '{sarif}' >&2; exit 1")
+        self.assertEqual(acc.run_zbc(zbc, self.src, 10), {("rule-a", 4)})
+
+    @unittest.skipUnless(shutil.which("zig"), "zig not on PATH")
+    def test_parse_error(self):
+        acc.check_parses(shutil.which("zig"), self.src)  # parses fine
+        with open(self.src, "w") as f:
+            f.write("pub fn main( void {}\n")
+        with self.assertRaisesRegex(acc.HarnessError, "does not parse"):
+            acc.check_parses(shutil.which("zig"), self.src)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -12,20 +12,20 @@ const Blob = struct {
     // re-allocate `content_type`.  Both the source and the dupe will free
     // the same pointer at deinit time.
     pub fn dupeBuggy(this: *const Blob) Blob {
-        var duped = this.*;
+        var duped = this.*; // zbc-expect: aliased-heap-dupe
         return duped;
     }
 
     // Control 1: correctly clears the flag.  Should NOT fire.
     pub fn dupeFlagCleared(this: *const Blob) Blob {
-        var duped = this.*;
+        var duped = this.*; // zbc-expect-not: aliased-heap-dupe
         duped.content_type_allocated = false;
         return duped;
     }
 
     // Control 2: correctly re-allocates the field.  Should NOT fire.
     pub fn dupeReallocated(this: *const Blob, alloc: std.mem.Allocator) Blob {
-        var duped = this.*;
+        var duped = this.*; // zbc-expect-not: aliased-heap-dupe
         duped.content_type = alloc.dupe(u8, this.content_type) catch unreachable;
         return duped;
     }
@@ -44,7 +44,7 @@ const PlainStruct = struct {
     b: u32,
 
     pub fn dupe(this: *const PlainStruct) PlainStruct {
-        var d = this.*;
+        var d = this.*; // zbc-expect-not: aliased-heap-dupe
         return d;
     }
 };

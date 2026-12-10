@@ -1,0 +1,78 @@
+{
+  "corpus": [
+    "tools/metrics/external_corpus.json"
+  ],
+  "files": 9,
+  "labels": {
+    "expect": 6,
+    "expect_not": 3
+  },
+  "overall": {
+    "tp": 4,
+    "fp": 0,
+    "fn": 2,
+    "precision": 1.0,
+    "recall": 0.6667
+  },
+  "rules": {
+    "borrowed-slice-into-stack-buffer-returned": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 1,
+      "precision": null,
+      "recall": 0.0
+    },
+    "defer-and-errdefer-free-overlap": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "deinit-order-violates-construction-dep": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 1,
+      "precision": null,
+      "recall": 0.0
+    },
+    "duplicate-errdefer": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "sentinel-strip-free-size-mismatch": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "stack-fallback-escape": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    }
+  },
+  "items": {
+    "tp": [
+      "defer-and-errdefer-free-overlap\tghostty-org/ghostty@5d19b24776aa/src/font/Atlas.zig:297",
+      "duplicate-errdefer\ttigerbeetle/tigerbeetle@d6eff0f84b76/src/tigerbeetle/main.zig:202",
+      "sentinel-strip-free-size-mismatch\tghostty-org/ghostty@230014a536af/src/main_c.zig:132",
+      "stack-fallback-escape\tghostty-org/ghostty@dd06d8a13b39/src/termio/shell_integration.zig:356"
+    ],
+    "fn": [
+      "borrowed-slice-into-stack-buffer-returned\tziglang/zig@dba1bf935390/lib/std/zig/system.zig:224",
+      "deinit-order-violates-construction-dep\ttigerbeetle/tigerbeetle@b771d8b57c22/src/lsm/manifest_log_fuzz.zig:517"
+    ],
+    "fp_known": [],
+    "fp_unlabeled": [],
+    "unlabeled": [
+      "index-minus-one-without-zero-guard\tziglang/zig@dba1bf935390/lib/std/zig/system.zig:324"
+    ]
+  }
+}

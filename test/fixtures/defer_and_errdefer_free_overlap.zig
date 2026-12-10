@@ -14,7 +14,7 @@ const Atlas = struct {
         const data_old = self.data;
         self.data = try alloc.alloc(u8, 64);
         defer alloc.free(data_old);
-        errdefer {
+        errdefer { // zbc-expect: defer-and-errdefer-free-overlap
             alloc.free(self.data);
             self.data = data_old;
         }
@@ -26,7 +26,7 @@ const Atlas = struct {
     pub fn growFixed(self: *Atlas, alloc: std.mem.Allocator) !void {
         const data_old = self.data;
         self.data = try alloc.alloc(u8, 64);
-        errdefer {
+        errdefer { // zbc-expect-not: defer-and-errdefer-free-overlap
             alloc.free(self.data);
             self.data = data_old;
         }

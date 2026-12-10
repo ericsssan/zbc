@@ -23,7 +23,7 @@ pub fn setupBuggy(alloc: std.mem.Allocator) !Shell {
     var sf = std.heap.stackFallback(4096, alloc);
     var cmd = Builder.init(sf.get());
     defer cmd.deinit();
-    return .{ .shell = try cmd.toOwnedSlice() };
+    return .{ .shell = try cmd.toOwnedSlice() }; // zbc-expect: stack-fallback-escape
 }
 
 // Control 1 — wrap in inner-alloc dupe.  Should NOT fire.
@@ -32,14 +32,14 @@ pub fn setupFixed(alloc: std.mem.Allocator) !Shell {
     var cmd = Builder.init(sf.get());
     defer cmd.deinit();
     const tmp = try cmd.toOwnedSlice();
-    return .{ .shell = try alloc.dupe(u8, tmp) };
+    return .{ .shell = try alloc.dupe(u8, tmp) }; // zbc-expect-not: stack-fallback-escape
 }
 
 // Control 2 — no stackFallback present.  Should NOT fire.
 pub fn setupNoSf(alloc: std.mem.Allocator) ![]u8 {
     var cmd = Builder.init(alloc);
     defer cmd.deinit();
-    return try cmd.toOwnedSlice();
+    return try cmd.toOwnedSlice(); // zbc-expect-not: stack-fallback-escape
 }
 
 // Control 3 — tainted local consumed only locally.  Should NOT fire.
@@ -47,7 +47,7 @@ pub fn doStuff(alloc: std.mem.Allocator) !void {
     var sf = std.heap.stackFallback(4096, alloc);
     var cmd = Builder.init(sf.get());
     defer cmd.deinit();
-    const slice = try cmd.toOwnedSlice();
+    const slice = try cmd.toOwnedSlice(); // zbc-expect-not: stack-fallback-escape
     _ = slice;
 }
 
@@ -57,5 +57,5 @@ pub fn setupInlineFix(alloc: std.mem.Allocator) !Shell {
     var sf = std.heap.stackFallback(4096, alloc);
     var cmd = Builder.init(sf.get());
     defer cmd.deinit();
-    return .{ .shell = try alloc.dupe(u8, try cmd.toOwnedSlice()) };
+    return .{ .shell = try alloc.dupe(u8, try cmd.toOwnedSlice()) }; // zbc-expect-not: stack-fallback-escape
 }

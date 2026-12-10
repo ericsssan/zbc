@@ -24,7 +24,16 @@ jobs:
       # ReleaseFast is what users run.
       - run: zig build test -Doptimize=ReleaseFast --summary all
       - run: zig build -Doptimize=ReleaseFast
-      - name: Finding-regression check (tools/metrics)
-        run: |
-          zig build
-          python3 tools/metrics/regress.py
+      - name: Build zbc for tools/metrics
+        id: metrics-build
+        run: zig build
+      - name: Harness self-test (tools/metrics/test_accuracy.py)
+        run: python3 tools/metrics/test_accuracy.py
+      # Fails if recall drops against tools/metrics/accuracy_baseline.json;
+      # the per-rule table goes to the log and the job summary.
+      - name: Precision/recall on the labeled corpus (tools/metrics/accuracy.py)
+        if: ${{ !cancelled() && steps.metrics-build.outcome == 'success' }}
+        run: python3 tools/metrics/accuracy.py
+      - name: Finding-regression check (tools/metrics/regress.py)
+        if: ${{ !cancelled() && steps.metrics-build.outcome == 'success' }}
+        run: python3 tools/metrics/regress.py

@@ -17,13 +17,13 @@ const LOLHTMLContext = struct {
 
     // Bug — should fire on both loops.
     pub fn deinit(this: *LOLHTMLContext) void {
-        for (this.element_handlers.items) |handler| {
+        for (this.element_handlers.items) |handler| { // zbc-expect: destroy-after-deinit-in-loop
             handler.deinit();
             // ← missing: std.heap.page_allocator.destroy(handler);
         }
         this.element_handlers.deinit(std.heap.page_allocator);
 
-        for (this.document_handlers.items) |handler| {
+        for (this.document_handlers.items) |handler| { // zbc-expect: destroy-after-deinit-in-loop
             handler.deinit();
             // ← missing: std.heap.page_allocator.destroy(handler);
         }
@@ -36,7 +36,7 @@ const Fixed = struct {
     handlers: std.ArrayListUnmanaged(*ElementHandler) = .{},
 
     pub fn deinit(this: *Fixed) void {
-        for (this.handlers.items) |handler| {
+        for (this.handlers.items) |handler| { // zbc-expect-not: destroy-after-deinit-in-loop
             handler.deinit();
             std.heap.page_allocator.destroy(handler);
         }
@@ -50,7 +50,7 @@ const ValueList = struct {
     items_list: std.ArrayListUnmanaged(ElementHandler) = .{},
 
     pub fn deinit(this: *ValueList) void {
-        for (this.items_list.items) |*item| {
+        for (this.items_list.items) |*item| { // zbc-expect-not: destroy-after-deinit-in-loop
             item.deinit();
         }
         this.items_list.deinit(std.heap.page_allocator);
@@ -60,7 +60,7 @@ const ValueList = struct {
 // Control 3 — outside a destructor, even with the missing-destroy
 // shape.  Should NOT fire.
 pub fn nonDestructor(ctx: *LOLHTMLContext) void {
-    for (ctx.element_handlers.items) |handler| {
+    for (ctx.element_handlers.items) |handler| { // zbc-expect-not: destroy-after-deinit-in-loop
         handler.deinit();
     }
 }
