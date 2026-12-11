@@ -60,6 +60,10 @@ DEFAULT_EXTERNAL_BASELINE = os.path.join(HERE, "accuracy_baseline_external.json"
 # `// zbc-expect: a, b` or `// zbc-expect-not: a`, anywhere in a line
 # comment (so it can follow an existing trailing comment).
 LABEL_RE = re.compile(r"//.*?\bzbc-expect(-not)?:\s*([^/]*)")
+# `// zbc-expect-none` on a line of its own: the file is deliberately
+# unlabeled (zbc should report nothing in it).  Without it a fixture with
+# no labels is an error, since it would only ever count false positives.
+NONE_RE = re.compile(r"^\s*//\s*zbc-expect-none\s*$", re.M)
 RULE_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
@@ -74,7 +78,11 @@ def parse_labels(path, text, known_rules):
     expect, expect_not = set(), set()
     errors = []
     for lineno, line in enumerate(text.split("\n"), 1):
-        if "zbc-expect" not in line:
+        if "zbc-expect" not in line or NONE_RE.match(line):
+            continue
+        if line.lstrip().startswith("\\\\"):
+            # A multiline string literal line: `//` there is string
+            # content, not a comment, so it can't carry a label.
             continue
         matches = list(LABEL_RE.finditer(line))
         if len(matches) != line.count("zbc-expect"):
@@ -190,6 +198,15 @@ def default_cache():
     return os.path.join(base, "zbc-corpus")
 
 
+def read_text(path, name=None):
+    """A corpus file as text; not UTF-8 is a harness error, not a crash."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except UnicodeDecodeError as e:
+        raise HarnessError(f"{name or path}: not UTF-8 ({e})")
+
+
 def sha256_of(path):
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
@@ -254,8 +271,11 @@ def load_external(manifest, cache, known, offline):
         except (HarnessError, KeyError) as err:
             errors.append(str(err))
             continue
-        with open(local, encoding="utf-8") as f:
-            n_lines = f.read().count("\n") + 1
+        try:
+            n_lines = read_text(local, name).count("\n") + 1
+        except HarnessError as err:
+            errors.append(str(err))
+            continue
         sets = {}
         for kind in ("expect", "expect_not"):
             sets[kind] = set()
@@ -284,12 +304,17 @@ def load_in_repo(paths, known):
         raise HarnessError(f"no .zig files under {' '.join(paths)}")
     entries, errors = [], []
     for f in files:
-        with open(os.path.join(REPO, f), encoding="utf-8") as fh:
-            text = fh.read()
         try:
+            text = read_text(os.path.join(REPO, f), f)
             expect, expect_not = parse_labels(f, text, known)
         except HarnessError as e:
             errors.append(str(e))
+            continue
+        if not (expect or expect_not or NONE_RE.search(text)):
+            errors.append(f"{f}: no `zbc-expect` / `zbc-expect-not` labels (a "
+                          "fixture with none only counts false positives; add "
+                          "labels, or `// zbc-expect-none` if zbc should report "
+                          "nothing in it)")
             continue
         entries.append({"name": f, "path": os.path.join(REPO, f), "expect": expect,
                         "expect_not": expect_not, "closed": True})
@@ -438,10 +463,42 @@ def markdown_summary(report, base, lost, dropped):
 
 # ── baseline comparison ───────────────────────────────────────────────
 
+def moved_tps(report, base):
+    """Return (lost, moved): baseline TPs that are gone, and the current
+    TPs that are those baseline TPs on a new line.
+
+    A key is `rule\tpath:line`.  Lines move when a fixture is edited above
+    a label, so where a file has as many `expect` labels for a rule as in
+    the baseline, labels are matched by their order in the file (the k-th
+    label then and now) rather than by line: a TP is lost only if the
+    k-th label is no longer caught.  Where the count changed (a label was
+    added or removed) the order can't be trusted, so it falls back to the
+    exact line, and a moved TP then reads as lost."""
+    def by_group(r):
+        g = defaultdict(list)
+        for kind in ("tp", "fn"):
+            for k in r["items"][kind]:
+                g[k.rsplit(":", 1)[0]].append((item_order(k)[2], kind == "tp", k))
+        return {rp: sorted(v) for rp, v in g.items()}
+    cur, old = by_group(report), by_group(base)
+    cur_tp = set(report["items"]["tp"])
+    lost, moved = [], set()
+    for rp, was in old.items():
+        now = cur.get(rp, [])
+        if len(now) == len(was):
+            for (_, was_tp, k_old), (_, is_tp, k_new) in zip(was, now):
+                if was_tp and not is_tp:
+                    lost.append(k_old)
+                elif was_tp and k_new != k_old:
+                    moved.add(k_new)
+        else:
+            lost += [k for _, was_tp, k in was if was_tp and k not in cur_tp]
+    return sorted(lost, key=item_order), moved
+
+
 def compare(report, base):
     """Return (lost_tps, rules_with_recall_drop)."""
-    lost = sorted(set(base["items"]["tp"]) - set(report["items"]["tp"]),
-                  key=item_order)
+    lost, _ = moved_tps(report, base)
     dropped = []
     rows = dict(report["rules"])
     rows["OVERALL"] = report["overall"]
@@ -463,7 +520,8 @@ def baseline_view(report, corpus):
 
 def print_changes(report, base, lost):
     """List the findings that changed category since `base`."""
-    new_tp = sorted(set(report["items"]["tp"]) - set(base["items"]["tp"]),
+    _, moved = moved_tps(report, base)
+    new_tp = sorted(set(report["items"]["tp"]) - set(base["items"]["tp"]) - moved,
                     key=item_order)
     fp_now = set(report["items"]["fp_known"] + report["items"]["fp_unlabeled"])
     fp_was = set(base["items"]["fp_known"] + base["items"]["fp_unlabeled"])
@@ -509,6 +567,12 @@ def compare_baselines(old_path, new_path, allow):
     return 1
 
 
+def die(msg):
+    """A harness error outside the analysis loop: exit 2, as documented."""
+    print(f"accuracy: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
 # ── main ──────────────────────────────────────────────────────────────
 
 def main():
@@ -521,7 +585,8 @@ def main():
                          "into --cache")
     ap.add_argument("--cache", default=default_cache(),
                     help="where --external keeps fetched files (default: "
-                         "$ZBC_CORPUS_CACHE or ~/.cache/zbc-corpus)")
+                         "$ZBC_CORPUS_CACHE, else $XDG_CACHE_HOME/zbc-corpus, "
+                         "else ~/.cache/zbc-corpus)")
     ap.add_argument("--offline", action="store_true",
                     help="with --external, fail instead of downloading")
     ap.add_argument("--fetch-only", action="store_true",
@@ -548,7 +613,10 @@ def main():
                     help="with --compare-baselines, report a drop but exit 0")
     args = ap.parse_args()
     if args.compare_baselines:
-        sys.exit(compare_baselines(*args.compare_baselines, args.allow_drop))
+        try:
+            sys.exit(compare_baselines(*args.compare_baselines, args.allow_drop))
+        except (OSError, ValueError, KeyError) as e:
+            die(f"--compare-baselines: {e}")
     if args.external and args.paths:
         ap.error("give either corpus paths or --external, not both")
     if args.external:
@@ -559,9 +627,9 @@ def main():
         args.baseline = args.baseline or DEFAULT_BASELINE
 
     if not os.path.exists(args.zbc):
-        sys.exit(f"accuracy: zbc not built at {args.zbc} (run `zig build`)")
+        die(f"zbc not built at {args.zbc} (run `zig build`)")
     if not args.zig:
-        sys.exit("accuracy: no `zig` on PATH for the parse check (pass --zig)")
+        die("no `zig` on PATH for the parse check (pass --zig)")
 
     try:
         known = known_rule_ids(args.zbc)
@@ -622,12 +690,12 @@ def main():
         return
 
     if not os.path.exists(args.baseline):
-        sys.exit(f"accuracy: no baseline at {args.baseline} "
+        die(f"no baseline at {args.baseline} "
                  "(run with --update-baseline first)")
     with open(args.baseline) as fh:
         base = json.load(fh)
     if base.get("corpus") != corpus:
-        sys.exit(f"accuracy: baseline was taken over {base.get('corpus')}, "
+        die(f"baseline was taken over {base.get('corpus')}, "
                  f"this run is over {corpus}; pass --baseline or --no-baseline")
 
     lost, dropped = compare(report, base)
