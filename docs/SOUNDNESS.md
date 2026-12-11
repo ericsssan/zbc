@@ -625,10 +625,15 @@ generated test imports:
   segfault handler by default in safe builds (0.17.0:
   `std.options.enable_segfault_handler`, `lib/std/debug.zig:571` and
   `:1539-1540`), which would print a generic message and never consult
-  the guard table. The generated test root therefore sets
-  `pub const std_options: std.Options = .{ .enable_segfault_handler = false };`
-  so the guard handler is the only one. If a later Zig version makes
-  that impossible, the fallback is to install the guard handler after
+  the guard table. Under `zig test` the root module is the test runner,
+  not the test file, so a `std_options` declared in the generated test
+  is ignored (0.17.0: `lib/std/std.zig:119` reads `root.std_options`,
+  and `lib/compiler/test_runner.zig:12` declares its own). zbc
+  therefore runs generated tests with its own test runner
+  (`zig test --test-runner <zbc runner>`), a copy of std's whose
+  `std_options` sets `.enable_segfault_handler = false`, so the guard
+  handler is the only one. If a later Zig version makes that
+  impossible, the fallback is to install the guard handler after
   std's and chain to std's for addresses the guard table does not own;
 - `deinit` fails the test on any live block, with its allocation site;
 - it forwards to a backing allocator (the testing allocator) for its
