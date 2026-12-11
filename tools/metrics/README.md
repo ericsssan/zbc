@@ -40,6 +40,13 @@ zbc reports:
   findings of one rule on one line count once.
 - Rule ids are checked against `zbc --list-rules`. A typo is a harness
   error, not a silent miss.
+- A line inside a multiline string literal (`\\ ...`) is string
+  content, so a `zbc-expect` there is not a label.
+- Every in-repo file needs at least one label; a file with none could
+  only count false positives. A file that is deliberately unlabeled
+  (zbc should report nothing in it) says so with `// zbc-expect-none` on
+  a line of its own.
+- A file that is not UTF-8 is a harness error (exit 2).
 
 In-repo corpus files are **closed-world**: a finding on a line with no
 `zbc-expect` for that rule is a false positive, whether or not the line
@@ -64,7 +71,8 @@ from upstream projects at pinned revisions: the commit before a bug was
 fixed (`expect`) and, for some, the commit that fixed it (`expect_not`
 on the same site). Nothing is vendored. `--external` downloads each file
 from `raw.githubusercontent.com` into a cache outside the repo
-(`$ZBC_CORPUS_CACHE`, default `~/.cache/zbc-corpus`). It checks the
+(`$ZBC_CORPUS_CACHE`, else `$XDG_CACHE_HOME/zbc-corpus`, else
+`~/.cache/zbc-corpus`). It checks the
 pinned sha256 on every run, so a moved revision or a corrupted file is
 caught. A download that fails the check is never written to the cache. Each entry records the upstream licence (MIT or Apache-2.0). The
 files are only read, never redistributed.
@@ -128,7 +136,17 @@ CI fails when, against `accuracy_baseline.json`:
 
 (1) is the case #19 exists for: a suppression that removes a real catch.
 It is checked per finding, so losing one TP while gaining another in the
-same rule still fails. (2) also catches new `zbc-expect` labels that zbc
+same rule still fails. Lines move when a fixture is edited above a
+label. Labels are matched per rule and file: when that rule's
+`zbc-expect` labels in the file differ from the baseline's only by a
+uniform shift (the same number of labels, every one moved by the same
+line offset), the k-th label then is matched with the k-th label now.
+Any other difference (a label added, removed, or moved by its own
+offset) falls back to matching by exact line, so a TP whose line
+changed reads as lost. Order alone isn't enough: a new caught label
+could otherwise stand in for a lost one.
+
+(2) also catches new `zbc-expect` labels that zbc
 misses. That isn't a regression in zbc, but it lowers recall, so it
 should be acknowledged with a baseline update in the same PR.
 
@@ -156,7 +174,14 @@ findings that changed category, and needs no Zig, so it takes seconds.
   baseline without one fails on main, which is what should happen: it
   would have failed as a PR.
 - If the base has no baseline yet (the PR that adds it), the check is
-  skipped.
+  skipped. After a force push to main the pre-push commit is no longer
+  on a branch; the workflow fetches it by SHA and compares with its
+  merge-base with the pushed tip, so every rewritten commit is checked
+  and scanned for the trailer. If it can't be fetched, the check falls
+  back to the pushed tip's first parent (`HEAD^`), which covers only the
+  last commit and only its trailer; the run warns when that happens.
+- The trailer only counts in a commit's trailer block (what
+  `git interpret-trailers` reads), not as any line of a message body.
 
 **Override for an intended drop.** When recall is meant to go down (a
 label was wrong, a fixture changed, a rule is narrowed on purpose to cut
@@ -168,9 +193,12 @@ false positives), make it visible:
 - on a direct push to main, add a commit trailer
   `Accuracy-Baseline-Change: <reason>`.
 
-Moving a labeled line (for example, editing a fixture above it) changes
-its key, so it shows up as a lost TP plus a new one. Use the override
-and say so.
+Moving a labeled line (for example, editing a fixture above it) does not
+need the override as long as the file's labels for that rule all move
+by the same offset. Moving labels by different offsets, or moving labels and adding or removing one for the same rule in
+the same file in one change still reads as a lost TP: split the change
+or use the override. The baseline
+still lists the old line, so run `--update-baseline` to refresh it.
 
 The workflow runs the comparison code from the change itself, so a PR
 could also edit the workflow or the harness to disable it. Review

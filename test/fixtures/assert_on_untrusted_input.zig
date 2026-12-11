@@ -1,6 +1,10 @@
 // assert-on-untrusted-input — tigerbeetle/tigerbeetle#3709 +
 // #3726 + #2980 class.  `assert(...)` in a parser/decoder fn
 // against untrusted-input parameters panics on crafted bytes.
+//
+// No zbc rule covers this class yet, so the accuracy harness expects
+// no findings here.
+// zbc-expect-none
 
 const std = @import("std");
 
