@@ -43,9 +43,13 @@
 //!      Token-range containment is exact for all body shapes.
 //!
 //!   3. Assert guard (window 50): scans inside `assert(...)` for
-//!      `GUARD_IDENT (> | !=) 0` (simple or dotted), including compound
-//!      conditions (`assert(a > 0 and b.len > 0)`) and OR-short-circuit
-//!      forms (`assert(x == 0 or arr[x-1] < limit)`).
+//!      `GUARD_IDENT (> 0 | != 0 | >= N≥1)` (simple or dotted), including
+//!      compound conditions (`assert(a > 0 and b.len > 0)`) and OR-short-
+//!      circuit forms (`assert(x == 0 or arr[x-1] < limit)`).  The assert must
+//!      dominate the subscript at token level (`assertDominates`): its own
+//!      statement, its block still open at the subscript, and no reassignment
+//!      of the guarded name in between.  The value-range oracle applies the
+//!      same assert facts with real control flow (issue #47).
 //!
 //!   4. Early-exit guard (window 45): `if (GUARD == 0)` followed within 3
 //!      tokens by `return`, `continue`, or `break`.  Covers
@@ -913,7 +917,7 @@ fn collectGuardedRanges(
     // ── Cross-pass 2: function-wide dotted assert scan ─────────────────────
     // Scan the ENTIRE function body for `assert ( OUTER . INNER (> | !=) 0 )`
     // (dotted form only — bare identifiers are too generic).
-    // Records the full body as guarded; handles asserts that are far from the
+    // Records the body from the assert on as guarded; handles asserts far from the
     // subscript in large functions, acting as function-entry preconditions.
     {
         var st3 = body_first;
@@ -936,7 +940,9 @@ fn collectGuardedRanges(
                         .names = .{ outer3, inner3, "" },
                         .n = 2,
                         .pair = true,
-                        .first = body_first,
+                        // From the assert on: an assert after the subscript
+                        // does not cover it (#47).
+                        .first = st3,
                         .last = body_last,
                     });
                 }
@@ -1168,6 +1174,13 @@ fn hasAssertGuard(
         if (tags[k] != .identifier) continue;
         if (!std.mem.eql(u8, tree.tokenSlice(k), "assert")) continue;
         if (k + 1 >= t or tags[k + 1] != .l_paren) continue;
+        // A bare `assert` must be `std.debug.assert` (a local `fn assert` or a
+        // soft-assert alias need not panic); `X.assert` must be `[std.]debug`.
+        if (k >= 2 and tags[k - 1] == .period) {
+            if (!std.mem.eql(u8, tree.tokenSlice(k - 2), "debug")) continue;
+        } else if (!value_range.fileBindsDebugAssert(tree)) continue;
+        if (!assertDominates(tags, tree, k, t, guard_names)) continue;
+        if (guardAddressTakenBefore(tags, tree, k, guard_names)) continue;
 
         // Scan inside assert( ... ) for any IDENT (> | !=) 0 pattern.
         // Stop at the first unbalanced `)` or after 26 tokens.
@@ -1193,9 +1206,7 @@ fn hasAssertGuard(
             if (ct + 4 < t and
                 tags[ct + 1] == .period and
                 tags[ct + 2] == .identifier and
-                (tags[ct + 3] == .angle_bracket_right or tags[ct + 3] == .bang_equal) and
-                tags[ct + 4] == .number_literal and
-                std.mem.eql(u8, tree.tokenSlice(ct + 4), "0"))
+                isNonzeroCmpLiteral(tags, tree, ct + 3, ct + 4))
             {
                 const outer_id = tree.tokenSlice(ct);
                 const inner_id = tree.tokenSlice(ct + 2);
@@ -1210,12 +1221,8 @@ fn hasAssertGuard(
                 continue;
             }
 
-            // Simple: IDENT (> | !=) 0
-            if (ct + 2 < t and
-                (tags[ct + 1] == .angle_bracket_right or tags[ct + 1] == .bang_equal) and
-                tags[ct + 2] == .number_literal and
-                std.mem.eql(u8, tree.tokenSlice(ct + 2), "0"))
-            {
+            // Simple: IDENT (> 0 | != 0 | >= N≥1)
+            if (ct + 2 < t and isNonzeroCmpLiteral(tags, tree, ct + 1, ct + 2)) {
                 const guard_id = tree.tokenSlice(ct);
                 for (guard_names) |gn| {
                     if (std.mem.eql(u8, guard_id, gn)) return true;
@@ -1239,6 +1246,155 @@ fn hasAssertGuard(
         }
     }
     return false;
+}
+
+/// `cmp lit` is one of `> 0`, `!= 0`, `>= N` (N ≥ 1): the left operand is ≥ 1.
+fn isNonzeroCmpLiteral(
+    tags: []const std.zig.Token.Tag,
+    tree: *const Ast,
+    cmp_tok: Ast.TokenIndex,
+    lit_tok: Ast.TokenIndex,
+) bool {
+    if (tags[lit_tok] != .number_literal) return false;
+    const val = tree.tokenSlice(lit_tok);
+    return switch (tags[cmp_tok]) {
+        .angle_bracket_right, .bang_equal => std.mem.eql(u8, val, "0"),
+        .angle_bracket_right_equal => isPositiveLiteral(val),
+        else => false,
+    };
+}
+
+/// Token-level dominance check for the `assert` call whose name token is
+/// `k`, guarding the subscript at `t`.  The assert only bounds the index
+/// when, on every path to `t`, it has run and the guarded value has not
+/// changed since:
+///   - a use inside the assert's own parentheses is always covered;
+///   - the assert is a statement of its own (preceded by `;`, `{` or `}`),
+///     not the body of an unbraced `if`/`else`/switch prong;
+///   - its block is still open at `t` (no `}` closes it first — that would
+///     put `t` in a sibling branch or after the block);
+///   - no guard name is reassigned between the assert and `t` (`+=` is
+///     monotone and allowed); when a loop lies between them, the reassignment
+///     scan covers the rest of the assert's block (the back-edge).
+fn assertDominates(
+    tags: []const std.zig.Token.Tag,
+    tree: *const Ast,
+    k: Ast.TokenIndex,
+    t: Ast.TokenIndex,
+    guard_names: []const []const u8,
+) bool {
+    // Matching `)` of `assert(`.
+    var close: Ast.TokenIndex = k + 2;
+    var depth: u32 = 1;
+    const n: Ast.TokenIndex = @intCast(tags.len);
+    while (close < n) : (close += 1) {
+        if (tags[close] == .l_paren) depth += 1 else if (tags[close] == .r_paren) {
+            depth -= 1;
+            if (depth == 0) break;
+        }
+    }
+    if (close >= n) return false;
+    if (t < close) return true;
+
+    // Statement start: skip a `std . debug .` qualifier.
+    var head = k;
+    while (head >= 2 and tags[head - 1] == .period and tags[head - 2] == .identifier) head -= 2;
+    if (head == 0) return false;
+    switch (tags[head - 1]) {
+        .semicolon, .l_brace, .r_brace => {},
+        else => return false,
+    }
+
+    // Block still open at `t`; note loops on the way.
+    var bdepth: i32 = 0;
+    var has_loop = false;
+    var j = close + 1;
+    while (j < t) : (j += 1) {
+        switch (tags[j]) {
+            .l_brace => bdepth += 1,
+            .r_brace => {
+                bdepth -= 1;
+                if (bdepth < 0) return false;
+            },
+            .keyword_while, .keyword_for => has_loop = true,
+            else => {},
+        }
+    }
+
+    // Reassignment scan: up to `t`, or to the end of the assert's block when
+    // a loop may carry a later write back around to `t`.
+    var end = t;
+    if (has_loop) {
+        var d: i32 = 0;
+        end = close + 1;
+        while (end < n) : (end += 1) {
+            if (tags[end] == .l_brace) d += 1 else if (tags[end] == .r_brace) {
+                d -= 1;
+                if (d < 0) break;
+            }
+        }
+    }
+    j = close + 1;
+    while (j + 1 < end) : (j += 1) {
+        if (tags[j] != .identifier) continue;
+        const op = tags[j + 1];
+        if (op == .plus_equal or !isAssignTok(op)) {
+            // `&name` may let a callee write it.
+            if (!(j > 0 and tags[j - 1] == .ampersand)) continue;
+        }
+        const id = tree.tokenSlice(j);
+        for (guard_names) |gn| {
+            if (std.mem.eql(u8, id, gn)) return false;
+        }
+    }
+    return true;
+}
+
+/// Is a guard name address-taken (`&name`) between the start of the enclosing
+/// function and the assert at `k`?  A pointer taken earlier (`const p = &n;`)
+/// can write the value after the assert (`p.* = 0`).
+fn guardAddressTakenBefore(
+    tags: []const std.zig.Token.Tag,
+    tree: *const Ast,
+    k: Ast.TokenIndex,
+    guard_names: []const []const u8,
+) bool {
+    var j = k;
+    while (j > 0) {
+        j -= 1;
+        if (tags[j] == .keyword_fn) return false;
+        if (tags[j] != .identifier or j == 0 or tags[j - 1] != .ampersand) continue;
+        const id = tree.tokenSlice(j);
+        for (guard_names) |gn| {
+            if (std.mem.eql(u8, id, gn)) return true;
+        }
+    }
+    return false;
+}
+
+fn isAssignTok(tag: std.zig.Token.Tag) bool {
+    return switch (tag) {
+        .equal,
+        .plus_equal,
+        .minus_equal,
+        .asterisk_equal,
+        .slash_equal,
+        .percent_equal,
+        .plus_percent_equal,
+        .minus_percent_equal,
+        .asterisk_percent_equal,
+        .plus_pipe_equal,
+        .minus_pipe_equal,
+        .asterisk_pipe_equal,
+        .angle_bracket_angle_bracket_left_equal,
+        .angle_bracket_angle_bracket_left_pipe_equal,
+        .angle_bracket_angle_bracket_right_equal,
+        .ampersand_equal,
+        .pipe_equal,
+        .caret_equal,
+        => true,
+        else => false,
+    };
 }
 
 /// Returns true when an early-return guard `if (GUARD == 0) return …`
@@ -1791,6 +1947,7 @@ test "index-minus-one-without-zero-guard: Form B suppressed by if-body guard (do
 
 test "index-minus-one-without-zero-guard: Form A suppressed by assert guard (simple)" {
     try testing.expectNoFire(check,
+        \\const assert = std.debug.assert;
         \\fn f(buf: []const u8, n: usize) u8 {
         \\    assert(n > 0);
         \\    return buf[n - 1];
@@ -1811,6 +1968,7 @@ test "index-minus-one-without-zero-guard: Form B suppressed by assert guard (dot
 
 test "index-minus-one-without-zero-guard: assert guard with != 0 suppresses" {
     try testing.expectNoFire(check,
+        \\const assert = std.debug.assert;
         \\fn f(buf: []const u8, n: usize) u8 {
         \\    assert(n != 0);
         \\    return buf[n - 1];
@@ -2554,6 +2712,245 @@ test "index-minus-one-without-zero-guard: while cond without zero-guard still fi
         \\    // while condition doesn't constrain n > 0
         \\    var done = false;
         \\    while (!done) { done = true; }
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+// ── Dominating assert / early-exit guards (#47, from lbb00/xperf) ─────────
+
+test "index-minus-one-without-zero-guard: std.debug.assert(x >= 2) then x -= 1 suppresses (xperf)" {
+    try testing.expectNoFire(check,
+        \\fn f(stack: []i64, sp_in: usize) void {
+        \\    var sp = sp_in;
+        \\    std.debug.assert(sp >= 2);
+        \\    sp -= 1;
+        \\    stack[sp - 1] += stack[sp];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: std.debug.assert(x >= 1) suppresses" {
+    try testing.expectNoFire(check,
+        \\fn f(stack: []const i64, sp: usize) i64 {
+        \\    std.debug.assert(sp >= 1);
+        \\    return stack[sp - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: aliased assert(x >= 3) suppresses" {
+    try testing.expectNoFire(check,
+        \\const assert = std.debug.assert;
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    assert(n >= 3);
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: assert inside labeled switch prong suppresses" {
+    try testing.expectNoFire(check,
+        \\fn run(code: []const u8, stack: []i64) i64 {
+        \\    var sp: usize = 0;
+        \\    var pc: usize = 0;
+        \\    loop: switch (code[pc]) {
+        \\        0 => {
+        \\            stack[sp] = 1;
+        \\            sp += 1;
+        \\            pc += 1;
+        \\            continue :loop code[pc];
+        \\        },
+        \\        1 => {
+        \\            std.debug.assert(sp >= 2);
+        \\            sp -= 1;
+        \\            stack[sp - 1] += stack[sp];
+        \\            pc += 1;
+        \\            continue :loop code[pc];
+        \\        },
+        \\        else => {
+        \\            std.debug.assert(sp >= 1);
+        \\            return stack[sp - 1];
+        \\        },
+        \\    }
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: if (x == 0) unreachable suppresses" {
+    try testing.expectNoFire(check,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    if (n == 0) unreachable;
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: if (x == 0) break suppresses" {
+    try testing.expectNoFire(check,
+        \\fn f(buf: []const u8, idxs: []const usize) u8 {
+        \\    var last: u8 = 0;
+        \\    for (idxs) |i| {
+        \\        if (i == 0) break;
+        \\        last = buf[i - 1];
+        \\    }
+        \\    return last;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: assert(x >= 1) on a different variable fires" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize, m: usize) u8 {
+        \\    std.debug.assert(m >= 1);
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: assert after the index fires" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    const v = buf[n - 1];
+        \\    assert(n > 0);
+        \\    return v;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: assert in the other branch fires" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize, c: bool) u8 {
+        \\    if (c) {
+        \\        assert(n > 0);
+        \\        return 0;
+        \\    } else {
+        \\        return buf[n - 1];
+        \\    }
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: assert as an unbraced if body fires" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize, c: bool) u8 {
+        \\    if (c) assert(n > 0);
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: reassignment between assert and index fires" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n_in: usize, k: usize) u8 {
+        \\    var n = n_in;
+        \\    assert(n > 0);
+        \\    n = k;
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: decrement to possibly zero after assert fires" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n_in: usize) u8 {
+        \\    var n = n_in;
+        \\    assert(n > 0);
+        \\    n -= 1;
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: decrement later in a loop body fires" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n_in: usize) u8 {
+        \\    var n = n_in;
+        \\    var acc: u8 = 0;
+        \\    assert(n > 0);
+        \\    while (acc < 10) {
+        \\        acc +%= buf[n - 1];
+        \\        n -= 1;
+        \\    }
+        \\    return acc;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: address taken after assert fires" {
+    try testing.expectFires(check, R,
+        \\const assert = std.debug.assert;
+        \\fn f(buf: []const u8, n_in: usize) u8 {
+        \\    var n = n_in;
+        \\    assert(n >= 1);
+        \\    zero(&n);
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: write through a pointer after assert fires" {
+    try testing.expectFires(check, R,
+        \\const assert = std.debug.assert;
+        \\fn f(buf: []const u8, n_in: usize) u8 {
+        \\    var n = n_in;
+        \\    const p = &n;
+        \\    assert(n >= 1);
+        \\    p.* = 0;
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: defer assigning the local after assert fires" {
+    try testing.expectFires(check, R,
+        \\const assert = std.debug.assert;
+        \\fn f(buf: []const u8, n_in: usize) u8 {
+        \\    var n = n_in;
+        \\    assert(n >= 1);
+        \\    {
+        \\        defer n = 0;
+        \\    }
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: local fn assert is not a guard" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    assert(n != 0);
+        \\    return buf[n - 1];
+        \\}
+        \\fn assert(ok: bool) void {
+        \\    _ = ok;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: non-std soft assert alias is not a guard" {
+    try testing.expectFires(check, R,
+        \\const assert = @import("mylog.zig").softAssert;
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    assert(n != 0);
         \\    return buf[n - 1];
         \\}
         \\

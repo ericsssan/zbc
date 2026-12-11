@@ -120,6 +120,10 @@ const State = struct {
     value_aliases: std.ArrayListUnmanaged(ValueAlias) = .empty, // local == path
     scalar_vals: std.ArrayListUnmanaged(ScalarVal) = .empty, // scalar == const K
     min_lens: std.ArrayListUnmanaged(MinLen) = .empty, // path.len >= n
+    // Scalar lower bounds >= 2 (`scalars` carries the >= 1 case).  Reuses
+    // MinLen with `path` = the local's name.  Lets `assert(sp >= 2); sp -= 1;`
+    // still prove `sp != 0` at a following `stack[sp - 1]`.
+    scalar_mins: std.ArrayListUnmanaged(MinLen) = .empty, // name >= n
 
     fn deinit(self: *State, gpa: std.mem.Allocator) void {
         self.scalars.deinit(gpa);
@@ -129,6 +133,7 @@ const State = struct {
         self.value_aliases.deinit(gpa);
         self.scalar_vals.deinit(gpa);
         self.min_lens.deinit(gpa);
+        self.scalar_mins.deinit(gpa);
     }
     fn clone(self: *const State, gpa: std.mem.Allocator) !State {
         var out: State = .{};
@@ -140,6 +145,7 @@ const State = struct {
         try out.value_aliases.appendSlice(gpa, self.value_aliases.items);
         try out.scalar_vals.appendSlice(gpa, self.scalar_vals.items);
         try out.min_lens.appendSlice(gpa, self.min_lens.items);
+        try out.scalar_mins.appendSlice(gpa, self.scalar_mins.items);
         return out;
     }
     fn intersectWith(self: *State, other: *const State) void {
@@ -172,6 +178,15 @@ const State = struct {
                 p += 1;
             } else _ = self.min_lens.swapRemove(p);
         }
+        // scalar_mins: same join rule as min_lens.
+        var q: usize = 0;
+        while (q < self.scalar_mins.items.len) {
+            const e = self.scalar_mins.items[q];
+            if (other.scalarMinOf(e.path)) |ov| {
+                if (ov < e.n) self.scalar_mins.items[q].n = ov;
+                q += 1;
+            } else _ = self.scalar_mins.swapRemove(q);
+        }
     }
     fn replaceWith(self: *State, gpa: std.mem.Allocator, src: *const State) !void {
         self.scalars.keys.clearRetainingCapacity();
@@ -181,6 +196,7 @@ const State = struct {
         self.value_aliases.clearRetainingCapacity();
         self.scalar_vals.clearRetainingCapacity();
         self.min_lens.clearRetainingCapacity();
+        self.scalar_mins.clearRetainingCapacity();
         try self.scalars.keys.appendSlice(gpa, src.scalars.keys.items);
         try self.containers.keys.appendSlice(gpa, src.containers.keys.items);
         try self.aliases.appendSlice(gpa, src.aliases.items);
@@ -188,6 +204,7 @@ const State = struct {
         try self.value_aliases.appendSlice(gpa, src.value_aliases.items);
         try self.scalar_vals.appendSlice(gpa, src.scalar_vals.items);
         try self.min_lens.appendSlice(gpa, src.min_lens.items);
+        try self.scalar_mins.appendSlice(gpa, src.scalar_mins.items);
     }
     fn hasAlias(self: *const State, a: Alias) bool {
         for (self.aliases.items) |e|
@@ -275,6 +292,43 @@ const State = struct {
             } else i += 1;
         }
     }
+    fn scalarMinOf(self: *const State, name: []const u8) ?u64 {
+        for (self.scalar_mins.items) |e|
+            if (std.mem.eql(u8, e.path, name)) return e.n;
+        return null;
+    }
+    /// Best proven lower bound of scalar `name` (0 when nothing is known).
+    fn scalarLowerBound(self: *const State, name: []const u8) u64 {
+        var lb: u64 = 0;
+        if (self.scalars.contains(name)) lb = 1;
+        if (self.scalarVal(name)) |v| lb = @max(lb, v);
+        if (self.scalarMinOf(name)) |v| lb = @max(lb, v);
+        return lb;
+    }
+    /// Record `name >= n` (n >= 1), raising any existing bound.
+    fn raiseScalarMin(self: *State, gpa: std.mem.Allocator, name: []const u8, n: u64) !void {
+        if (n == 0) return;
+        try self.scalars.add(gpa, name);
+        if (n < 2) return;
+        for (self.scalar_mins.items) |*e| {
+            if (std.mem.eql(u8, e.path, name)) {
+                if (n > e.n) e.n = n;
+                return;
+            }
+        }
+        try self.scalar_mins.append(gpa, .{ .path = name, .n = n });
+    }
+    /// Forget every value fact about scalar `name` (it was reassigned).
+    fn forgetScalar(self: *State, name: []const u8) void {
+        self.scalars.remove(name);
+        self.dropScalarValsByName(name);
+        var i: usize = 0;
+        while (i < self.scalar_mins.items.len) {
+            if (std.mem.eql(u8, self.scalar_mins.items[i].path, name)) {
+                _ = self.scalar_mins.swapRemove(i);
+            } else i += 1;
+        }
+    }
     fn minLenOf(self: *const State, path: []const u8) ?u64 {
         var best: ?u64 = null;
         for (self.min_lens.items) |e| {
@@ -320,6 +374,9 @@ const Oracle = struct {
     query: Query,
     target: []const u8,
     use_token: Ast.TokenIndex,
+    /// The analyzed function body (used to scan for address-taken / deferred
+    /// writes of a local before trusting an `assert` fact about it).
+    body_node: ?Ast.Node.Index = null,
     /// For `min_len_container`: the threshold N — is `target.len >= N`?
     min_n: u64 = 0,
     /// Optional type engine, used only to confirm a comparison operand is an
@@ -419,6 +476,7 @@ fn run(
         .query = query,
         .target = target,
         .use_token = use_token,
+        .body_node = body_node,
         .min_n = min_n,
         .cache = cache,
     };
@@ -443,6 +501,23 @@ fn analyzeNode(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!
         .simple_var_decl, .local_var_decl, .aligned_var_decl => return analyzeVarDecl(o, node, st),
         .assign => return analyzeAssign(o, node, st),
         .assign_add => return analyzeCompoundAdd(o, node, st),
+        .assign_sub,
+        .assign_sub_wrap,
+        .assign_sub_sat,
+        .assign_mul,
+        .assign_mul_wrap,
+        .assign_mul_sat,
+        .assign_div,
+        .assign_mod,
+        .assign_shl,
+        .assign_shl_sat,
+        .assign_shr,
+        .assign_bit_and,
+        .assign_bit_or,
+        .assign_bit_xor,
+        .assign_add_wrap,
+        .assign_add_sat,
+        => return analyzeCompoundOther(o, node, st),
         // Short-circuit operators refine their RHS: in `A and B`, A is true while
         // B evaluates; in `A or B`, A is false while B evaluates.  Covers the
         // canonical guarded last-element idioms `c.len > 0 and c[c.len-1]` and
@@ -467,6 +542,9 @@ fn analyzeNode(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!
             return flow;
         },
         else => {
+            if (assertCondition(tree, node)) |cond| {
+                if (!o.tokenInNode(node) or o.tokenInNode(cond)) return analyzeAssert(o, cond, st);
+            }
             if (o.tokenInNode(node)) return .{ .answer = o.answerAt(st) };
             // A non-containing expression statement (e.g. a call) may mutate a
             // tracked container in place — drop any it touches.  Scalars (value
@@ -491,18 +569,15 @@ fn analyzeVarDecl(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemor
     const decl = tree.fullVarDecl(node) orelse return .{};
     const name = tree.tokenSlice(decl.ast.mut_token + 1);
     const init_node = decl.ast.init_node.unwrap() orelse {
-        st.scalars.remove(name);
+        st.forgetScalar(name);
         return .{};
     };
     if (o.tokenInNode(init_node)) {
         const flow = try analyzeNode(o, init_node, st);
         if (flow.answer != null) return flow;
     }
-    if (isPositiveIntLiteral(tree, init_node)) {
-        try st.scalars.add(o.gpa, name);
-    } else {
-        st.scalars.remove(name);
-    }
+    st.forgetScalar(name);
+    if (intLiteralVal(tree, init_node)) |v| try st.raiseScalarMin(o.gpa, name, v);
     // Re-binding `name` invalidates prior facts/aliases keyed on it.
     dropContainersRootedAt(st, name);
     st.dropAliasesByScalar(name);
@@ -568,11 +643,8 @@ fn analyzeAssign(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory
         if (flow.answer != null) return flow;
     }
     if (identName(tree, lhs)) |name| {
-        if (isPositiveIntLiteral(tree, rhs)) {
-            try st.scalars.add(o.gpa, name);
-        } else {
-            st.scalars.remove(name);
-        }
+        st.forgetScalar(name);
+        if (intLiteralVal(tree, rhs)) |v| try st.raiseScalarMin(o.gpa, name, v);
         dropContainersRootedAt(st, name);
         st.dropMinLensByRoot(name);
         st.dropAliasesByScalar(name);
@@ -629,7 +701,12 @@ fn analyzeCompoundAdd(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfM
         if (flow.answer != null) return flow;
     }
     if (identName(tree, lhs)) |name| {
-        if (isPositiveIntLiteral(tree, rhs)) try st.scalars.add(o.gpa, name);
+        // Unsigned `+=` never lowers the value: the old lower bound plus a
+        // literal addend is the new lower bound.  Any exact value is stale.
+        const old_lb = st.scalarLowerBound(name);
+        const addend: u64 = intLiteralVal(tree, rhs) orelse 0;
+        st.forgetScalar(name);
+        try st.raiseScalarMin(o.gpa, name, old_lb +| addend);
         // The value changed: a `n = c.len` snapshot no longer holds, and any
         // container path rooted at `name` is stale.
         dropContainersRootedAt(st, name);
@@ -642,6 +719,165 @@ fn analyzeCompoundAdd(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfM
         killMutatedContainers(o, node, st);
     }
     return .{};
+}
+
+/// Any compound assignment other than `+=`.  `x -= K` (K a literal) lowers
+/// the proven lower bound by K and keeps what remains; every other operator
+/// (or a non-literal subtrahend) can reach 0, so all facts about `x` go.
+fn analyzeCompoundOther(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!Flow {
+    const tree = o.tree;
+    const data = tree.nodeData(node).node_and_node;
+    const lhs = data[0];
+    const rhs = data[1];
+    if (o.tokenInNode(lhs)) {
+        const flow = try analyzeNode(o, lhs, st);
+        if (flow.answer != null) return flow;
+    }
+    if (o.tokenInNode(rhs)) {
+        const flow = try analyzeNode(o, rhs, st);
+        if (flow.answer != null) return flow;
+    }
+    if (identName(tree, lhs)) |name| {
+        const tag = tree.nodeTag(node);
+        const is_sub = tag == .assign_sub or tag == .assign_sub_wrap or tag == .assign_sub_sat;
+        var new_lb: u64 = 0;
+        if (is_sub) {
+            if (intLiteralVal(tree, rhs)) |k| {
+                const old_lb = st.scalarLowerBound(name);
+                if (old_lb > k) new_lb = old_lb - k;
+            }
+        }
+        st.forgetScalar(name);
+        try st.raiseScalarMin(o.gpa, name, new_lb);
+        dropContainersRootedAt(st, name);
+        st.dropMinLensByRoot(name);
+        st.dropAliasesByScalar(name);
+        st.dropDiffAliasesByName(name);
+        st.dropValueAliasesByRoot(name);
+    } else {
+        killMutatedContainers(o, node, st);
+        if (lhsRootIdent(o, lhs)) |root| st.dropValueAliasesByRoot(root);
+    }
+    return .{};
+}
+
+/// `assert(cond)` / `std.debug.assert(cond)` (also reached through a
+/// `const assert = std.debug.assert` alias, which is spelled `assert`).
+/// Returns the condition node, or null for any other call.
+/// A bare `assert` counts only when the file binds it to `std.debug.assert` /
+/// `debug.assert` and declares no local `fn assert` (which might not panic).
+fn assertCondition(tree: *const Ast, node: Ast.Node.Index) ?Ast.Node.Index {
+    var buf: [1]Ast.Node.Index = undefined;
+    const call = tree.fullCall(&buf, node) orelse return null;
+    if (call.ast.params.len != 1) return null;
+    const callee = call.ast.fn_expr;
+    switch (tree.nodeTag(callee)) {
+        .identifier => {
+            if (!std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(callee)), "assert")) return null;
+            if (!fileBindsDebugAssert(tree)) return null;
+        },
+        .field_access => {
+            // `std.debug.assert` or `debug.assert`.
+            const fa = tree.nodeData(callee).node_and_token;
+            if (!std.mem.eql(u8, tree.tokenSlice(fa[1]), "assert")) return null;
+            const src = nodeSrc(tree, fa[0]);
+            if (!std.mem.eql(u8, src, "std.debug") and !std.mem.eql(u8, src, "debug")) return null;
+        },
+        else => return null,
+    }
+    return call.ast.params[0];
+}
+
+/// An `assert(cond)` statement.  Past it, `cond` holds on every path (a false
+/// assert panics in safe builds and is unreachable in ReleaseFast), so apply
+/// the condition's THEN-refinement — exactly as for the body of `if (cond)`.
+/// A use inside the condition is analyzed under the facts before the call,
+/// descending so short-circuit refinement applies
+/// (`assert(n == 0 or buf[n - 1] < k)`).
+fn analyzeAssert(o: *Oracle, cond: Ast.Node.Index, st: *State) error{OutOfMemory}!Flow {
+    if (o.tokenInNode(cond)) return try analyzeNode(o, cond, st);
+    var refine: Refinement = .{};
+    collectRefinement(o, cond, &refine);
+    // An assert fact about a local is only trusted while nothing can write the
+    // local behind the oracle's back: drop it when the name is address-taken
+    // (`&n`, a later `p.* = 0` / `zero(&n)`) or mentioned inside a `defer`.
+    if (refine.then_scalar) |n| if (nameEscapesInBody(o, n)) {
+        refine.then_scalar = null;
+    };
+    if (refine.then_container) |n| if (nameEscapesInBody(o, n)) {
+        refine.then_container = null;
+    };
+    try applyRefine(o, st, refine.then_scalar, refine.then_scalar_min, refine.then_container, refine.then_container_min);
+    return .{};
+}
+
+/// Does the file bind `assert` to `std.debug.assert` / `debug.assert`
+/// (`const assert = std.debug.assert;`) with no local `fn assert`?
+pub fn fileBindsDebugAssert(tree: *const Ast) bool {
+    const n: u32 = @intCast(tree.tokens.len);
+    var bound = false;
+    var i: u32 = 0;
+    while (i + 2 < n) : (i += 1) {
+        const tag = tree.tokenTag(i);
+        if (tag == .keyword_fn and tree.tokenTag(i + 1) == .identifier and
+            std.mem.eql(u8, tree.tokenSlice(i + 1), "assert")) return false;
+        if (tag != .identifier or !std.mem.eql(u8, tree.tokenSlice(i), "assert")) continue;
+        if (tree.tokenTag(i + 1) != .equal) continue;
+        var j = i + 2;
+        if (j + 2 < n and tree.tokenTag(j) == .identifier and std.mem.eql(u8, tree.tokenSlice(j), "std") and
+            tree.tokenTag(j + 1) == .period) j += 2;
+        if (j + 3 < n and tree.tokenTag(j) == .identifier and std.mem.eql(u8, tree.tokenSlice(j), "debug") and
+            tree.tokenTag(j + 1) == .period and tree.tokenTag(j + 2) == .identifier and
+            std.mem.eql(u8, tree.tokenSlice(j + 2), "assert") and tree.tokenTag(j + 3) == .semicolon) bound = true;
+    }
+    return bound;
+}
+
+/// Is the root of `name` (`n` for `n`, `self` for `self.items`) address-taken
+/// (`&root`) or mentioned inside a `defer`/`errdefer` anywhere in the body?
+/// Conservative: no body known → treat as escaping.
+fn nameEscapesInBody(o: *Oracle, name: []const u8) bool {
+    const tree = o.tree;
+    const body = o.body_node orelse return true;
+    const root = if (std.mem.indexOfScalar(u8, name, '.')) |d| name[0..d] else name;
+    const first = tree.firstToken(body);
+    const last = tree.lastToken(body);
+    var i = first;
+    var defer_depth_end: ?Ast.TokenIndex = null;
+    while (i <= last) : (i += 1) {
+        const tag = tree.tokenTag(i);
+        if (defer_depth_end) |e| if (i > e) {
+            defer_depth_end = null;
+        };
+        if (tag == .keyword_defer or tag == .keyword_errdefer) {
+            defer_depth_end = deferEnd(tree, i, last);
+            continue;
+        }
+        if (tag != .identifier or !std.mem.eql(u8, tree.tokenSlice(i), root)) continue;
+        if (defer_depth_end != null) return true;
+        if (i > first and tree.tokenTag(i - 1) == .ampersand) return true;
+    }
+    return false;
+}
+
+/// Last token of the statement introduced by the `defer` keyword at `kw`:
+/// a braced block's matching `}`, or the first top-level `;`.
+fn deferEnd(tree: *const Ast, kw: Ast.TokenIndex, last: Ast.TokenIndex) Ast.TokenIndex {
+    var depth: u32 = 0;
+    var i = kw + 1;
+    while (i <= last) : (i += 1) {
+        switch (tree.tokenTag(i)) {
+            .l_brace, .l_paren, .l_bracket => depth += 1,
+            .r_brace, .r_paren, .r_bracket => {
+                if (depth == 0) return i;
+                depth -= 1;
+                if (depth == 0 and tree.tokenTag(i) == .r_brace and tree.tokenTag(kw + 1) == .l_brace) return i;
+            },
+            .semicolon => if (depth == 0) return i,
+            else => {},
+        }
+    }
+    return last;
 }
 
 fn analyzeIf(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!Flow {
@@ -658,13 +894,13 @@ fn analyzeIf(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!Fl
 
     var then_st = try st.clone(o.gpa);
     defer then_st.deinit(o.gpa);
-    try applyRefine(o, &then_st, refine.then_scalar, refine.then_container, refine.then_container_min);
+    try applyRefine(o, &then_st, refine.then_scalar, refine.then_scalar_min, refine.then_container, refine.then_container_min);
     if (o.tokenInNode(then_node)) return try analyzeNode(o, then_node, &then_st);
     const then_flow = try analyzeNode(o, then_node, &then_st);
 
     var else_st = try st.clone(o.gpa);
     defer else_st.deinit(o.gpa);
-    try applyRefine(o, &else_st, refine.else_scalar, refine.else_container, refine.else_container_min);
+    try applyRefine(o, &else_st, refine.else_scalar, refine.else_scalar_min, refine.else_container, refine.else_container_min);
     var else_flow: Flow = .{};
     if (else_opt) |else_node| {
         if (o.tokenInNode(else_node)) return try analyzeNode(o, else_node, &else_st);
@@ -702,7 +938,8 @@ fn analyzeShortCircuit(o: *Oracle, node: Ast.Node.Index, st: *State, is_and: boo
         const scalar = if (is_and) refine.then_scalar else refine.else_scalar;
         const container = if (is_and) refine.then_container else refine.else_container;
         const cmin = if (is_and) refine.then_container_min else refine.else_container_min;
-        try applyRefine(o, &rhs_st, scalar, container, cmin);
+        const smin = if (is_and) refine.then_scalar_min else refine.else_scalar_min;
+        try applyRefine(o, &rhs_st, scalar, smin, container, cmin);
         return try analyzeNode(o, rhs, &rhs_st);
     }
     if (o.tokenInNode(lhs)) return try analyzeNode(o, lhs, st);
@@ -719,14 +956,19 @@ fn analyzeSwitch(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory
     const sw = tree.fullSwitch(node) orelse return .{};
     if (o.tokenInNode(sw.ast.condition)) return .{ .answer = o.answerAt(st) };
     const scrut = identName(tree, sw.ast.condition);
+    // A labeled switch (`sw: switch (x) { … continue :sw y; }`) is a loop: an
+    // arm is also entered from any other arm with its mutations applied, and
+    // with a dispatch value that need not equal the scrutinee variable.
+    const labeled = sw.label_token != null;
     for (sw.ast.cases) |case_node| {
         const sc = tree.fullSwitchCase(case_node) orelse continue;
         const body = sc.ast.target_expr;
         if (!o.tokenInNode(body)) continue;
         var arm_st = try st.clone(o.gpa);
         defer arm_st.deinit(o.gpa);
+        if (labeled) dropLoopMutated(o, node, &arm_st);
         if (scrut) |sn| {
-            if (sc.ast.values.len == 1) {
+            if (!labeled and sc.ast.values.len == 1) {
                 if (intLiteralVal(tree, sc.ast.values[0])) |k| {
                     try arm_st.setScalarVal(o.gpa, sn, k);
                     if (k != 0) try arm_st.scalars.add(o.gpa, sn);
@@ -735,6 +977,9 @@ fn analyzeSwitch(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory
         }
         return try analyzeNode(o, body, &arm_st);
     }
+    // Use not in this switch: facts about anything an arm reassigns are
+    // stale after it (same monotone `+=` exemption as for loops).
+    dropLoopMutated(o, node, st);
     return .{};
 }
 
@@ -766,7 +1011,7 @@ fn analyzeLoop(o: *Oracle, node: Ast.Node.Index, st: *State, kind: LoopKind) err
             if (cond_node) |c| {
                 var refine: Refinement = .{};
                 collectRefinement(o, c, &refine);
-                try applyRefine(o, &body_st, refine.then_scalar, refine.then_container, refine.then_container_min);
+                try applyRefine(o, &body_st, refine.then_scalar, refine.then_scalar_min, refine.then_container, refine.then_container_min);
             }
             return try analyzeNode(o, b, &body_st);
         }
@@ -774,9 +1019,9 @@ fn analyzeLoop(o: *Oracle, node: Ast.Node.Index, st: *State, kind: LoopKind) err
     return .{};
 }
 
-fn applyRefine(o: *Oracle, st: *State, scalar: ?[]const u8, container: ?[]const u8, container_min: u64) error{OutOfMemory}!void {
+fn applyRefine(o: *Oracle, st: *State, scalar: ?[]const u8, scalar_min: u64, container: ?[]const u8, container_min: u64) error{OutOfMemory}!void {
     if (scalar) |s| {
-        try st.scalars.add(o.gpa, s);
+        try st.raiseScalarMin(o.gpa, s, @max(scalar_min, 1));
         // Propagate via `const s = c.len`: s != 0 ⟹ c non-empty.
         for (st.aliases.items) |a| {
             if (std.mem.eql(u8, a.scalar, s)) try st.containers.add(o.gpa, a.container);
@@ -813,6 +1058,9 @@ const Refinement = struct {
     // non-empty; > 1 carries the `c.len >= N` bound).
     then_container_min: u64 = 1,
     else_container_min: u64 = 1,
+    // Proven lower bound of the scalar in each arm (>= 1 means nonzero).
+    then_scalar_min: u64 = 1,
+    else_scalar_min: u64 = 1,
 };
 
 /// Parse a condition for nonzero-scalar / non-empty-container refinements.
@@ -827,8 +1075,24 @@ fn collectRefinement(o: *Oracle, cond: Ast.Node.Index, out: *Refinement) void {
         var b: Refinement = .{};
         collectRefinement(o, d[0], &a);
         collectRefinement(o, d[1], &b);
-        if (out.then_scalar == null) out.then_scalar = a.then_scalar orelse b.then_scalar;
-        if (out.then_container == null) out.then_container = a.then_container orelse b.then_container;
+        if (out.then_scalar == null) {
+            if (a.then_scalar) |x| {
+                out.then_scalar = x;
+                out.then_scalar_min = a.then_scalar_min;
+            } else if (b.then_scalar) |x| {
+                out.then_scalar = x;
+                out.then_scalar_min = b.then_scalar_min;
+            }
+        }
+        if (out.then_container == null) {
+            if (a.then_container) |x| {
+                out.then_container = x;
+                out.then_container_min = a.then_container_min;
+            } else if (b.then_container) |x| {
+                out.then_container = x;
+                out.then_container_min = b.then_container_min;
+            }
+        }
         return;
     }
     if (tag == .bool_or) {
@@ -840,8 +1104,24 @@ fn collectRefinement(o: *Oracle, cond: Ast.Node.Index, out: *Refinement) void {
         var b: Refinement = .{};
         collectRefinement(o, d[0], &a);
         collectRefinement(o, d[1], &b);
-        if (out.else_scalar == null) out.else_scalar = a.else_scalar orelse b.else_scalar;
-        if (out.else_container == null) out.else_container = a.else_container orelse b.else_container;
+        if (out.else_scalar == null) {
+            if (a.else_scalar) |x| {
+                out.else_scalar = x;
+                out.else_scalar_min = a.else_scalar_min;
+            } else if (b.else_scalar) |x| {
+                out.else_scalar = x;
+                out.else_scalar_min = b.else_scalar_min;
+            }
+        }
+        if (out.else_container == null) {
+            if (a.else_container) |x| {
+                out.else_container = x;
+                out.else_container_min = a.else_container_min;
+            } else if (b.else_container) |x| {
+                out.else_container = x;
+                out.else_container_min = b.else_container_min;
+            }
+        }
         return;
     }
     const cmp: Cmp = switch (tag) {
@@ -868,6 +1148,13 @@ fn collectRefinement(o: *Oracle, cond: Ast.Node.Index, out: *Refinement) void {
         // this unsound — hence the non-negativity check.  Covers the shift-loop
         // idiom `while (j > i + 1) : (j -= 1) arr[j] = arr[j-1]` (i unsigned).
         if (cmp == .gt and operandProvablyNonneg(o, d[1])) setThenNonzero(out, lk);
+        // `key > X + N` / `key >= X + N` with X provably >= 0: key >= N+1 / N.
+        if (!lk.is_container) {
+            if (nonnegPlusLiteral(o, d[1])) |n| {
+                const lb: u64 = if (cmp == .gt) n +| 1 else if (cmp == .ge) n else 0;
+                setThenScalarMin(out, lk.key, lb);
+            }
+        }
     } else if (rhs_key) |rk| {
         // literal on the left → flip orientation
         if (isIntLiteralValue(tree, d[0], 0)) applyCmp(out, rk, cmp, 0, true);
@@ -875,7 +1162,43 @@ fn collectRefinement(o: *Oracle, cond: Ast.Node.Index, out: *Refinement) void {
         if (intLiteralVal(tree, d[0])) |v| if (v >= 2) applyCmp(out, rk, cmp, v, true);
         // `X < key`  ⟺  `key > X`  → key >= 1 in the THEN arm (X provably >= 0).
         if (cmp == .lt and operandProvablyNonneg(o, d[0])) setThenNonzero(out, rk);
+        // `X + N < key` / `X + N <= key`: key >= N+1 / N.
+        if (!rk.is_container) {
+            if (nonnegPlusLiteral(o, d[0])) |n| {
+                const lb: u64 = if (cmp == .lt) n +| 1 else if (cmp == .le) n else 0;
+                setThenScalarMin(out, rk.key, lb);
+            }
+        }
     }
+}
+
+/// `X + N` (either order) where N is an integer literal and X is provably
+/// >= 0: returns N, the expression's lower bound.  Null otherwise.
+fn nonnegPlusLiteral(o: *Oracle, node: Ast.Node.Index) ?u64 {
+    const tree = o.tree;
+    const n = unwrapGrouped(tree, node);
+    if (tree.nodeTag(n) != .add) return null;
+    const d = tree.nodeData(n).node_and_node;
+    if (intLiteralVal(tree, d[1])) |v| {
+        if (operandProvablyNonneg(o, d[0])) return v;
+    }
+    if (intLiteralVal(tree, d[0])) |v| {
+        if (operandProvablyNonneg(o, d[1])) return v;
+    }
+    return null;
+}
+
+/// Record THEN-arm `name >= lb` for a scalar, unless a stronger or different
+/// scalar refinement is already recorded.
+fn setThenScalarMin(out: *Refinement, name: []const u8, lb: u64) void {
+    if (lb == 0) return;
+    if (out.then_scalar) |cur| {
+        if (!std.mem.eql(u8, cur, name)) return;
+        if (lb > out.then_scalar_min) out.then_scalar_min = lb;
+        return;
+    }
+    out.then_scalar = name;
+    out.then_scalar_min = lb;
 }
 
 const Cmp = enum { gt, lt, ge, le, ne, eq };
@@ -969,7 +1292,10 @@ fn applyCmp(out: *Refinement, ok: OperandKey, cmp: Cmp, lit: u64, flipped: bool)
                 out.then_container = ok.key;
                 out.then_container_min = then_min;
             }
-        } else if (out.then_scalar == null) out.then_scalar = ok.key;
+        } else if (out.then_scalar == null) {
+            out.then_scalar = ok.key;
+            out.then_scalar_min = then_min;
+        }
     }
     if (else_true) {
         if (ok.is_container) {
@@ -977,7 +1303,10 @@ fn applyCmp(out: *Refinement, ok: OperandKey, cmp: Cmp, lit: u64, flipped: bool)
                 out.else_container = ok.key;
                 out.else_container_min = else_min;
             }
-        } else if (out.else_scalar == null) out.else_scalar = ok.key;
+        } else if (out.else_scalar == null) {
+            out.else_scalar = ok.key;
+            out.else_scalar_min = else_min;
+        }
     }
 }
 
@@ -1006,7 +1335,7 @@ fn dropLoopMutated(o: *Oracle, loop_node: Ast.Node.Index, st: *State) void {
     while (t < last) : (t += 1) {
         if (tags[t] != .identifier) continue;
         if (!isAssignOp(tags[t + 1])) continue;
-        if (tags[t + 1] != .plus_equal) st.scalars.remove(tree.tokenSlice(t));
+        if (tags[t + 1] != .plus_equal) st.forgetScalar(tree.tokenSlice(t));
     }
     dropContainersMutatedInTokens(tree, first, last, st);
 }
@@ -1153,6 +1482,16 @@ fn isAssignOp(tag: std.zig.Token.Tag) bool {
         .percent_equal,
         .plus_percent_equal,
         .minus_percent_equal,
+        .asterisk_percent_equal,
+        .plus_pipe_equal,
+        .minus_pipe_equal,
+        .asterisk_pipe_equal,
+        .angle_bracket_angle_bracket_left_equal,
+        .angle_bracket_angle_bracket_left_pipe_equal,
+        .angle_bracket_angle_bracket_right_equal,
+        .ampersand_equal,
+        .pipe_equal,
+        .caret_equal,
         => true,
         else => false,
     };

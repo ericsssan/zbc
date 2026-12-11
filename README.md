@@ -15,8 +15,8 @@ with `// zbc-disable-line: <rule-id>` (see [Suppressions](#suppressions)).
 
 Known limits, all tracked in the open:
 
-- Rules miss bugs. On zbc's own labeled fixtures, recall is 96.5%
-  (55 of 57) and precision 100% (no false positives); these are the
+- Rules miss bugs. On zbc's own labeled fixtures, recall is 96.8%
+  (61 of 63) and precision 100% (no false positives); these are the
   cases the rules were written for. That precision figure comes from the
   fixtures' hand-written controls only. Precision on real code is not
   measured yet. On a small external corpus of real code, zbc finds 4

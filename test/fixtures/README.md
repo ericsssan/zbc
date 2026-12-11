@@ -64,6 +64,7 @@ Bun's.
 | `deinit_order_violates_construction_dep.zig` | `deinit-order-violates-construction-dep` | [tigerbeetle/tigerbeetle#3732](https://github.com/tigerbeetle/tigerbeetle/pull/3732) |
 | `borrowed_slice_into_stack_buffer_returned.zig` | `borrowed-slice-into-stack-buffer-returned` | [ziglang/zig#25713](https://github.com/ziglang/zig/pull/25713) |
 | `ref_before_ownership_transfer.zig` | `ref-before-ownership-transfer` | [oven-sh/bun#30137](https://github.com/oven-sh/bun/pull/30137) |
+| `index_minus_one_without_zero_guard.zig` | `index-minus-one-without-zero-guard` (dominating assert / early-exit guards) | [ericsssan/zbc#47](https://github.com/ericsssan/zbc/issues/47), shapes from [lbb00/xperf](https://github.com/lbb00/xperf) |
 
 ## Re-fetching the actual pre-merge buggy files
 
