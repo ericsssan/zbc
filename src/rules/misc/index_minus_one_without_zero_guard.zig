@@ -1174,7 +1174,13 @@ fn hasAssertGuard(
         if (tags[k] != .identifier) continue;
         if (!std.mem.eql(u8, tree.tokenSlice(k), "assert")) continue;
         if (k + 1 >= t or tags[k + 1] != .l_paren) continue;
+        // A bare `assert` must be `std.debug.assert` (a local `fn assert` or a
+        // soft-assert alias need not panic); `X.assert` must be `[std.]debug`.
+        if (k >= 2 and tags[k - 1] == .period) {
+            if (!std.mem.eql(u8, tree.tokenSlice(k - 2), "debug")) continue;
+        } else if (!value_range.fileBindsDebugAssert(tree)) continue;
         if (!assertDominates(tags, tree, k, t, guard_names)) continue;
+        if (guardAddressTakenBefore(tags, tree, k, guard_names)) continue;
 
         // Scan inside assert( ... ) for any IDENT (> | !=) 0 pattern.
         // Stop at the first unbalanced `)` or after 26 tokens.
@@ -1342,6 +1348,28 @@ fn assertDominates(
         }
     }
     return true;
+}
+
+/// Is a guard name address-taken (`&name`) between the start of the enclosing
+/// function and the assert at `k`?  A pointer taken earlier (`const p = &n;`)
+/// can write the value after the assert (`p.* = 0`).
+fn guardAddressTakenBefore(
+    tags: []const std.zig.Token.Tag,
+    tree: *const Ast,
+    k: Ast.TokenIndex,
+    guard_names: []const []const u8,
+) bool {
+    var j = k;
+    while (j > 0) {
+        j -= 1;
+        if (tags[j] == .keyword_fn) return false;
+        if (tags[j] != .identifier or j == 0 or tags[j - 1] != .ampersand) continue;
+        const id = tree.tokenSlice(j);
+        for (guard_names) |gn| {
+            if (std.mem.eql(u8, id, gn)) return true;
+        }
+    }
+    return false;
 }
 
 fn isAssignTok(tag: std.zig.Token.Tag) bool {
@@ -1919,6 +1947,7 @@ test "index-minus-one-without-zero-guard: Form B suppressed by if-body guard (do
 
 test "index-minus-one-without-zero-guard: Form A suppressed by assert guard (simple)" {
     try testing.expectNoFire(check,
+        \\const assert = std.debug.assert;
         \\fn f(buf: []const u8, n: usize) u8 {
         \\    assert(n > 0);
         \\    return buf[n - 1];
@@ -1939,6 +1968,7 @@ test "index-minus-one-without-zero-guard: Form B suppressed by assert guard (dot
 
 test "index-minus-one-without-zero-guard: assert guard with != 0 suppresses" {
     try testing.expectNoFire(check,
+        \\const assert = std.debug.assert;
         \\fn f(buf: []const u8, n: usize) u8 {
         \\    assert(n != 0);
         \\    return buf[n - 1];
@@ -2856,6 +2886,72 @@ test "index-minus-one-without-zero-guard: decrement later in a loop body fires" 
         \\        n -= 1;
         \\    }
         \\    return acc;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: address taken after assert fires" {
+    try testing.expectFires(check, R,
+        \\const assert = std.debug.assert;
+        \\fn f(buf: []const u8, n_in: usize) u8 {
+        \\    var n = n_in;
+        \\    assert(n >= 1);
+        \\    zero(&n);
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: write through a pointer after assert fires" {
+    try testing.expectFires(check, R,
+        \\const assert = std.debug.assert;
+        \\fn f(buf: []const u8, n_in: usize) u8 {
+        \\    var n = n_in;
+        \\    const p = &n;
+        \\    assert(n >= 1);
+        \\    p.* = 0;
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: defer assigning the local after assert fires" {
+    try testing.expectFires(check, R,
+        \\const assert = std.debug.assert;
+        \\fn f(buf: []const u8, n_in: usize) u8 {
+        \\    var n = n_in;
+        \\    assert(n >= 1);
+        \\    {
+        \\        defer n = 0;
+        \\    }
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: local fn assert is not a guard" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    assert(n != 0);
+        \\    return buf[n - 1];
+        \\}
+        \\fn assert(ok: bool) void {
+        \\    _ = ok;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: non-std soft assert alias is not a guard" {
+    try testing.expectFires(check, R,
+        \\const assert = @import("mylog.zig").softAssert;
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    assert(n != 0);
+        \\    return buf[n - 1];
         \\}
         \\
     );
