@@ -66,3 +66,9 @@ resolve.value = .{ .err = msg };
   assignment to an existing location — no prior variant exists — so the rule
   skips it.  Only assignments to pre-existing paths (`self.field = …`,
   `ptr.* = …`) are checked.
+
+- **Frame-local `var`s**: `x = .{ .tag = try f() };` where `x` is a
+  `var` declared in the same fn is skipped when no `defer` / `errdefer`
+  mentions `x` and its address is never taken (`&x`, or a method call
+  `x.m(...)`, whose `*Self` receiver takes it implicitly).  When the `try` propagates, `x`
+  dies with the frame and nothing reads the half-written union.

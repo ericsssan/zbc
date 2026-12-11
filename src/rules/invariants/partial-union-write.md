@@ -18,6 +18,22 @@ union literal is constructed only on the success path:
     const tmp = try fallible();
     lhs.* = .{ .tag = tmp };
 
+## When it fires
+
+The hazard only matters if something reads the half-written union.
+zbc reports the write when either:
+
+- an `errdefer` in the same fn observes it (reads `<lhs>.<field>`, or
+  calls `<lhs>.deinit()` / `.destroy()` / `.finalize()` /
+  `.dispose()`; for a whole `x.* = ...` write, any mention of `x`), or
+- the fn does not return an error union, so the early exit is a
+  `catch return <value>` / `catch { ...; return; }` that looks like
+  success to the caller, which then keeps using the stale union.
+
+A `try` in a fn with no observing `errdefer` is not reported: the
+observer is usually in another function (a later `reset()` or
+`deinit()`), which this rule doesn't follow.
+
 ## Example
 
 Incorrect — `this.listener` is left with tag `.namedPipe` and a
