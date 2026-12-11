@@ -15,13 +15,20 @@ with `// zbc-disable-line: <rule-id>` (see [Suppressions](#suppressions)).
 
 Known limits, all tracked in the open:
 
-- Rules miss bugs. On zbc's own labeled fixtures, recall is 85% (47 of 55)
-  and precision 96% (2 false positives); these are the cases the rules
-  were written for. On a small external corpus of real code, zbc finds 4
-  of 6 labeled bugs. Four rules miss their own fixtures
-  ([#41](https://github.com/ericsssan/zbc/issues/41),
+- Rules miss bugs. On zbc's own labeled fixtures, recall is 96.5%
+  (55 of 57) and precision 100% (no false positives); these are the
+  cases the rules were written for. That precision figure comes from the
+  fixtures' hand-written controls only. Precision on real code is not
+  measured yet. On a small external corpus of real code, zbc finds 4
+  of 6 labeled bugs. The two fixture misses are the original
+  [bun#29422](https://github.com/oven-sh/bun/pull/29422) Decompressor
+  and Body shapes for `partial-union-write`: the half-written union is
+  read by another function, and zbc does not follow calls for this rule
+  yet ([#20](https://github.com/ericsssan/zbc/issues/20),
   [`tools/metrics`](tools/metrics/README.md)).
-- A file that does not parse is reported as clean, with exit 0
+- A file that does not parse with the Zig grammar zbc was built with is
+  reported as clean, with exit 0. This matters most for a standalone
+  zbc build used on code written for another Zig version
   ([#42](https://github.com/ericsssan/zbc/issues/42)).
 - Some guards are not understood. For example, a dominating
   `std.debug.assert(x >= 1)` does not count as a zero guard for
