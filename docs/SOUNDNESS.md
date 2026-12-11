@@ -1,0 +1,862 @@
+# zbc 2.0: soundness-checked ownership analysis (design)
+
+Status: design, not implemented. Tracks epic
+[#49](https://github.com/ericsssan/zbc/issues/49) and milestones
+[#50](https://github.com/ericsssan/zbc/issues/50) (M1),
+[#51](https://github.com/ericsssan/zbc/issues/51) (M2),
+[#52](https://github.com/ericsssan/zbc/issues/52) (M3) and
+[#53](https://github.com/ericsssan/zbc/issues/53) (M4).
+
+## Contents
+
+1. [Summary](#1-summary)
+2. [Terms](#2-terms)
+3. [The subset](#3-the-subset)
+4. [The analysis](#4-the-analysis)
+5. [What "sound" is claimed relative to](#5-what-sound-is-claimed-relative-to)
+6. [Test generation](#6-test-generation)
+7. [Coexistence with today's rules](#7-coexistence-with-todays-rules)
+8. [Prior art](#8-prior-art)
+9. [Milestone plan](#9-milestone-plan)
+10. [Open questions and risks](#10-open-questions-and-risks)
+
+## 1. Summary
+
+Today zbc is a heuristic bug finder. A clean run proves nothing, and a
+finding can be a false positive (README, "What zbc does and does not
+guarantee", on branch `docs/readme-guarantees`). That is a deliberate
+design: the flow analysis is tuned to avoid false positives, not to
+avoid misses (see [4.1](#41-why-todays-flow-analysis-cannot-be-reused-as-is)).
+
+zbc 2.0 adds a separate mode, `zbc --sound`, with a stated guarantee on
+a defined subset of Zig. The bug classes are:
+
+- use-after-free of allocator memory;
+- double free and invalid free of allocator memory;
+- leak of allocator memory, on normal and error exits;
+- cleanup by `defer` / `errdefer` on every exit path (M3), which is how
+  most leaks and double frees on error paths arise.
+
+The guarantee has two halves:
+
+1. **No silent misses in the subset.** If `zbc --sound` gives a function
+   the verdict `safe`, none of these bugs can happen in that function
+   under the assumptions in [section 5](#5-what-sound-is-claimed-relative-to).
+2. **Every finding is reproduced.** A function gets the verdict `bug`
+   only together with a generated Zig test that fails, under the pinned
+   compiler, for the reason the finding states.
+
+The two halves pull against each other. A sound analysis must
+over-approximate, so it will flag paths that cannot actually run, and
+no test exists for those. The design resolves this with a third
+verdict, `undecided`: the analysis could not prove the function safe
+and could not produce a failing test. `undecided` is never reported as
+a bug and never counted as safe. Code outside the subset gets a fourth
+verdict, `outside`. Nothing is silently treated as safe.
+
+What this design does not offer: a mechanized proof. RustBelt proves
+Rust's type system sound in Coq/Iris; zbc 2.0's soundness is a design
+argument about a hand-written analyzer, backed by tests, a differential
+oracle and review (see [section 5](#5-what-sound-is-claimed-relative-to)
+and [risk R1](#10-open-questions-and-risks)). A bug in zbc can break the
+guarantee. The doc says "sound" in that engineering sense throughout,
+and section 5 states precisely enough what is claimed that a
+counterexample can be judged.
+
+## 2. Terms
+
+zbc's existing code comments use "sound" for "never produces a false
+positive" (for example `src/flow/cfg.zig` calls an unmodelled error-union
+return "sound: a residual false-negative, never a false-positive"). This
+doc uses the standard meaning, and the sound-mode code must too:
+
+| Term | Meaning here |
+| --- | --- |
+| sound | No false negatives: every bug of the stated classes, in the subset, is reported (as `bug` or `undecided`). |
+| complete / precise | No false positives. Not claimed; `undecided` is the price of soundness. |
+| subset | The Zig constructs `--sound` analyzes. Decided syntactically per function ([section 3](#3-the-subset)). |
+| tracked object | An allocation made through `std.mem.Allocator` (or an arena) inside the analyzed code, or passed in through a parameter the function's summary describes. |
+| verdict | Per function: `safe`, `bug`, `undecided`, `outside`. |
+| witness | A path through the function's CFG (branch choices, error edges taken, allocation-failure index) that leads to the bug. Input to test generation. |
+| TCB | Trusted computing base: the parts whose correctness the guarantee rests on without checking them (section 5). |
+
+Existing heuristic-mode findings keep their per-finding `verdict` field
+from `src/problem.zig` (`unknown` / `confirmed` / `refuted`, added for
+issue #18). M1 reuses it.
+
+## 3. The subset
+
+### 3.1 How membership is decided
+
+Membership is decided **per function, syntactically**, before any flow
+analysis, by a subset checker. A function is in the subset if every
+construct in its body and signature is on the "in" list below. The
+first construct that is not gives the function the verdict `outside`,
+with the construct, its location and the reason. The checker never
+guesses: a construct it does not recognise is out.
+
+Calls are handled at the call site, not by membership. A function in
+the subset may call a function that is `outside`. The call is then
+treated as unknown ([4.6](#46-inter-procedural-calls-and-summaries)):
+every tracked object reachable from its arguments becomes "anything may
+have happened" (⊤). Any later use or free of such an object can only be
+`undecided`, never `safe`. So an outside callee makes its callers lose
+precision; it never makes them unsound.
+
+### 3.2 In the subset
+
+| Area | In | Notes |
+| --- | --- | --- |
+| Functions | Non-generic functions: no `comptime` parameters, no `anytype`, return type not computed at comptime. Methods of non-generic structs declared in the project. Recursion and mutual recursion. | Calls *into* std generic types (e.g. `std.ArrayListUnmanaged(u8)`) are in when the std model table covers them (below). |
+| Allocators | Values of type `std.mem.Allocator` from: parameters, `std.testing.allocator`, `std.heap.page_allocator`, `std.heap.c_allocator`, `std.heap.smp_allocator`, `std.heap.ArenaAllocator.allocator()`, `std.heap.DebugAllocator(..).allocator()`. Allocator identity tracked per value. | The allocator *implementation* is trusted, not checked (A2). |
+| Allocator API | `create`, `destroy`, `alloc`, `free`, `dupe`, `dupeZ`, `realloc`. M2 stretch: `allocSentinel`, `alignedAlloc`, `resize`, `remap`. | Exact list is the std model table for the pinned Zig version. |
+| Arenas | `ArenaAllocator.init`, `.allocator()`, `.deinit()`; `free` through an arena is a no-op; every arena allocation dies at `deinit`. | `reset` added if M2 time allows; otherwise `outside`. |
+| Ownership transfer | Returning a tracked object (or a struct holding one); writing it through an out-parameter pointer; storing it in a field of `self` or of a local struct; passing it to a callee whose summary consumes that parameter. | Field paths are tracked up to a fixed depth k (planned k = 2: `self.a.b`). Deeper paths are `outside`. |
+| Owner structs | Project structs whose fields hold tracked objects, with `deinit`-style methods. Summaries say which fields each method frees. | Same mechanism as today's `may_free_fields`, but computed soundly. |
+| Containers (M2, limited) | `std.ArrayListUnmanaged(T)` / `std.ArrayList(T)` with `T` holding no tracked objects: init, `deinit`, `append`, `appendSlice`, `items`, `toOwnedSlice`. `append*` may reallocate, so a slice from `items` taken before it is stale after it. | Elements that own memory, and hash maps, are `outside` until a later milestone adds models. |
+| Control flow | `if`/`else`, `switch` (no `inline` prongs), `while`, `for`, labeled blocks, `break`, `continue`, `return`, `try`, `catch`, `orelse`, `unreachable`, `@panic`, calls to `noreturn` functions. | `unreachable` is taken as unreachable (A4). |
+| Errors | Error unions and error sets; `try`, `catch`, `catch \|e\|`, `if (x) \|v\| ... else \|e\|`, `return error.X`, returning an error union from a call. | Any callee that can return an error is assumed to be able to return it on any call (no reasoning about *which* inputs fail). |
+| Cleanup | `defer`, `errdefer`, `errdefer \|err\|`, nested scopes. | M3 makes these exact on every exit; M2 handles them where today's CFG already does. |
+| Pointers | Single-item pointers and slices to tracked objects; sub-slicing (`buf[a..b]`) and field pointers (`&obj.f`) as derived pointers of the same object; optionals of pointers; `null` checks; `@constCast`. | A free must name the allocation base (the binding returned by the allocator, or a field holding it). Freeing a derived pointer is `bug` (invalid free) when provable, else `outside`. |
+| Comptime | `comptime` constants, and `if` on `builtin.os.tag` / `builtin.mode` style target checks (both branches analysed). | Over-approximates across targets; both branches must parse. |
+| Data | Integers, bools, enums, tagged unions whose payloads hold no tracked objects, arrays and structs of those. | |
+
+### 3.3 Outside the subset
+
+Each of these makes the containing function `outside`. Reasons are
+given so that each can later move in, one at a time, without weakening
+the rest.
+
+| Construct | Why it is out |
+| --- | --- |
+| Generic function bodies (`comptime T: type`, `anytype`, `inline` params), `inline for` / `inline while`, `inline else` prongs, comptime-computed types and control flow beyond target checks | The analysis works on source without Sema ([4.2](#42-which-ir)): it cannot know what each instantiation does. |
+| `async`/`await`, `std.Io` async/concurrent APIs, `std.Thread.spawn` or atomics on anything holding a tracked object, tracked objects shared with another thread | Assumption A5 is single-threaded access to tracked memory. |
+| `@ptrCast`, `@ptrFromInt`, `@intFromPtr` used to rebuild a pointer, `@bitCast` of pointers, `@fieldParentPtr`, `@alignCast` on tracked memory, `[*]` pointer arithmetic, extern/packed/untagged unions containing pointers | Breaks provenance: the analysis can no longer tell which object a pointer refers to. |
+| `extern` functions, `@cImport`, `export`/`callconv(.c)` functions called from outside Zig, inline `asm`, raw syscalls (`mmap`, `munmap`) on tracked memory | No body to analyse and no Zig-level contract. A call to one with a tracked object as argument also forces ⊤ on that object. |
+| Function pointers and user vtables (indirect calls), except the `std.mem.Allocator` vtable, which A2 trusts | Target unknown without a points-to analysis over code. |
+| User-defined `std.mem.Allocator` implementations (the implementation code) | Trusted by A2 when used; their own bodies are not checked. |
+| Tracked objects stored in globals, `threadlocal`s, or in heap objects beyond the field-depth bound k | The abstract state is per-call; globals would need whole-program state. |
+| Tracked objects inside containers other than the modelled ones, or as container elements | Needs per-container models with element ownership. |
+| `@memcpy` / `@memset` / `std.mem.copyForwards` over structs holding tracked pointers; struct copies that duplicate an owner (e.g. `var b = a;` for an owner struct, then both used) | Duplicates ownership silently. Plain byte copies are in. |
+| `FixedBufferAllocator`, `StackFallbackAllocator`, `MemoryPool` | Different free semantics; out until modelled. |
+| Files that do not parse, or a project whose `minimum_zig_version` differs from the pinned version | A1. Today a file that does not parse is reported clean (#42); in `--sound` it is `outside`. |
+
+### 3.4 What "outside" produces
+
+- Per function: verdict `outside`, the construct, its source span, and
+  the rule above it broke.
+- Per call to an outside function from an in-subset function: the
+  objects passed become ⊤ (3.1). The caller's verdict says how many of
+  its decisions depended on such calls.
+- Per run: a coverage line, e.g.
+  `sound: 412 functions; safe 301, bug 3, undecided 27, outside 81`.
+- Exit status treats `outside` as "not proven" ([7.3](#73-output-and-exit-status)).
+
+The subset checker is the first thing built (M2) and is tested on its
+own: each "out" row above has a fixture that must come out `outside`.
+
+## 4. The analysis
+
+### 4.1 Why today's flow analysis cannot be reused as is
+
+The existing flow track (`src/flow/`) is a worklist fixpoint over a
+per-function CFG lowered from the AST, with an origin domain
+(`plain`, `arena`, `arena_borrow`, `stack`, `heap`, `undef`,
+`composite`). It is built to avoid false positives, and several of its
+choices are unsound by design:
+
+- `AbstractState.join` (`src/flow/abstract_state.zig`) sets a local to
+  `.plain` (untracked) when two predecessors disagree on its origin. A
+  pointer that may be heap object A or heap object B stops being
+  tracked, so a later use-after-free through it is missed.
+- `transferGap` (`src/flow/cfg_transfer.zig`) keeps `.heap` origins
+  alive across statements the CFG could not lower, i.e. it assumes an
+  unknown call does not free its arguments.
+- `cfg.zig` documents that `return foo()` of an error union is not
+  forked into success and error paths, so `errdefer`s are not replayed
+  there (the false negative deferred from #17).
+- `FnSummary` (`src/model/fn_summary.zig`) is inferred syntactically,
+  and `.unknown` is read as "assume nothing happened", not "assume
+  anything happened".
+- Receiver types come from the ZLS-derived type engine
+  (`src/type_engine/`), which degrades to null on failure, and from name
+  heuristics (`method_names.zig`: `isAllocatorishName`, ...).
+
+These are the right choices for a low-noise bug finder. Sound mode
+needs the opposite choice at each point, so it gets its own domain,
+transfer functions, join and summaries. It reuses the parser, the file
+and project caches, import resolution, the CFG skeleton (blocks, edges,
+defer replay) where it is exact, and the reporter (see
+[7.1](#71-shared-parts)).
+
+### 4.2 Which IR
+
+The three candidates:
+
+| IR | What it gives | Cost to zbc |
+| --- | --- | --- |
+| **AST** (`std.zig.Ast`, what zbc uses today) | Exact source structure, works on code that does not compile, no compiler needed. | No types beyond what the source states, no comptime evaluation, no monomorphization. zbc must expand `defer`/`errdefer` itself and resolve names and receivers itself. |
+| **ZIR** (`std.zig.AstGen`, in std) | Produced by std without a compiler fork. AstGen resolves scopes, and (to be verified on the pinned version) encodes `defer` per exit. | Still untyped: a method call's receiver type and comptime control flow are unknown. Undocumented, changes every release. zbc would rebuild its pipeline on it and gain little over the AST for this subset. |
+| **AIR** (after Sema) | Typed, monomorphized, comptime evaluated, `defer`/`errdefer` expanded into every exit (Zirakzigil's `docs/phase3.md` makes the same point). The right level for full Zig. | Not exposed by the stock compiler: needs a compiler patch or fork, as CLR (fork) and Zirakzigil (a pinned patched build, `zig-zv`) both do. Code that does not compile cannot be analysed. Per-release rework. |
+
+**Decision for M1-M3: AST, with the subset restricted to what the AST
+decides exactly.** Reasons:
+
+1. zbc today is a single binary that runs from `build.zig` with no
+   compiler of its own (README, "Build integration"). A fork would
+   change what zbc is: it would need to build or download a patched
+   compiler per Zig version and per platform. CLR's README says the
+   vendored compiler and the plugin must be built with matching
+   optimization levels, and Zirakzigil's README says only the layers
+   that read AIR need real rework per release. That cost is real and
+   recurring.
+2. The subset in [section 3](#3-the-subset) was chosen so that every
+   fact the analysis needs is syntactically evident: allocator values
+   come from typed parameters or named std calls, functions are not
+   generic, receivers are project structs or modelled std types. Where
+   the AST cannot decide a fact, the function is `outside`. AIR would
+   enlarge the subset (generics, comptime), not make the AST subset
+   more correct.
+3. zbc already lowers `defer`/`errdefer` and `try`/`catch` from the AST
+   (`src/flow/cfg_builder.zig`), so the remaining gaps are known and
+   listed (4.4).
+
+What this costs: user generic code is out, and it is common in real
+Zig. M4 measures how much of real projects is `outside` for this
+reason. **Decision point at the end of M4:** if generics or comptime
+make the subset cover too little of the evaluated projects to be
+useful (the threshold is an open question, Q1), the next step is an AIR
+front end. A fork is acceptable for that step only as an optional
+backend (`zbc --sound --ir=air`, needing a patched compiler the user
+installs) with the AST mode staying the default. The AIR backend would
+reuse the domain, summaries, test generator and output; only lowering
+changes. Cost estimate for it, to be refined then: one compiler patch
+that writes per-function AIR (Zirakzigil's Phase 1 is this), CI that
+builds the patched compiler per pinned version, and an AIR-to-CFG
+lowering, maintained per release.
+
+The type engine (`src/type_engine/`) is **not** used to decide subset
+membership or facts in sound mode. It is heuristic and fails soft. If a
+fact needs it, that fact is not available and the function is
+`outside`.
+
+### 4.3 Abstract domain
+
+Per program point, per function:
+
+- **Abstract objects.** One per allocation site, with the recency
+  abstraction: for a site inside a loop, a "most recent" object (strong
+  updates) and a "summary" object for all older ones (weak updates).
+  Objects passed in through parameters get one object per
+  parameter access path. An arena is an object; its allocations are
+  objects that belong to it.
+- **Object state**: a subset of `{live, freed}` (so `{live}`,
+  `{freed}`, `{live, freed}` = may be freed), plus the allocator
+  identity it came from (an allocator parameter, a named std
+  allocator, or an arena object), and for arenas `{alive, deinit}`.
+- **Pointer values**: for each local and each tracked field path
+  (depth ≤ k), a points-to set of abstract objects, plus `null` and
+  `untracked` (provably not allocator memory: stack, comptime data).
+  Derived pointers (sub-slices, field pointers) point to their base
+  object.
+- **⊤ (unknown)**: an object an unknown call may have touched. It may
+  be live, freed, or reallocated, and a pointer into it may have been
+  stored anywhere reachable from the call's arguments.
+
+Checks at each statement:
+
+| Event | `safe` requires | Otherwise |
+| --- | --- | --- |
+| use (load, store, slice, pass to a callee that reads) of `p` | every object in `pts(p)` is `{live}` | `{freed}` on all objects: candidate `bug` (UAF). Any `freed` or ⊤ in the set: `undecided`. |
+| `free`/`destroy`/`deinit` of `p` | `pts(p)` is a single object, `{live}`, base pointer, same allocator | `{freed}`: candidate double free. Wrong allocator or derived pointer: candidate invalid free. Anything weaker: `undecided`. |
+| function exit (every exit, including error exits) | every object allocated in this call is freed, returned, stored into memory reachable from a parameter or the return value, or consumed by a callee | Provably still owned and unreachable: candidate leak. May be: `undecided`. |
+
+A "candidate `bug`" becomes `bug` only when a test reproduces it
+([section 6](#6-test-generation)); otherwise it is `undecided` with the
+witness attached.
+
+Join is set union on points-to sets and object states (so
+`{live} ⊔ {freed} = {live, freed}`), the opposite of today's join. The
+domain is finite for a given function (finitely many sites, paths up to
+depth k, finite state sets), so the fixpoint terminates without
+widening.
+
+Path sensitivity: the join loses correlations between branches (the
+classic `if (c) free(p); ... if (!c) use(p);`). Sound mode does not
+hide that: such code ends `undecided`, and test generation will fail to
+produce a reproducer, which is correct. A later refinement (open
+question Q3) could add a bounded path-sensitive pass over the
+`undecided` cases only, to move some of them to `safe` or `bug`.
+
+### 4.4 Loops, error unions, defer and errdefer
+
+**Loops.** Standard fixpoint; recency abstraction keeps the common
+"allocate, use, free in the same iteration" pattern precise (the most
+recent object is strongly updated). Objects that survive iterations
+(appended to a list, linked into a structure) go to the summary object,
+whose state can only weaken.
+
+**Error unions.** Every call to a function whose return type is an
+error union forks into a success edge and an error edge, whatever the
+syntax around it (`try`, `catch`, `if ... else |e|`, `return f()`,
+assignment to an `!T` local inspected later). The error edge is taken
+whenever the callee's error set is non-empty; the analysis does not
+reason about which inputs fail. The `return f()` case that the
+heuristic CFG leaves unforked (#17) is forked here. Allocator calls
+fork on `error.OutOfMemory`, which is what test generation drives with
+a failing allocator.
+
+**defer / errdefer.** Each exit edge of each scope (fallthrough,
+`break`, `continue`, `return`, error return through `try`) gets the
+scope's pending `defer`s spliced in, innermost first. `errdefer`s are
+spliced only on edges that leave the function with an error, including
+`try` and `return error.X` and `return <error union>` on its error
+edge, and `errdefer |err|` binds the error. A `defer` body is
+analysed separately on each edge it is spliced into, so a free in a
+`defer` that runs after an `errdefer` already freed the same object is
+a double free on that edge only. Today's `cfg_builder.zig` does most of
+this; M3's job is to make it exact and test every combination
+([9](#9-milestone-plan)).
+
+### 4.5 Ownership states and transfer
+
+Ownership is tracked through the points-to sets, not by naming
+conventions. A tracked object is "owned by this call" from allocation
+until one of: it is freed; it is returned (directly or in a struct);
+it is written through an out-parameter; it is stored into a field of
+`self` or another parameter-reachable object (the summary records it);
+it is passed to a callee whose summary consumes that parameter. After
+transfer, uses are still checked (the object can still be freed by
+someone), but the exit-leak check no longer applies.
+
+### 4.6 Inter-procedural calls and summaries
+
+zbc has no call graph today (summaries are per callee, computed on
+demand; see #20). Sound mode builds one: the call graph of in-subset
+functions in the analysed project, from direct calls whose target is
+resolved by import resolution without the heuristic type engine.
+Calls whose target cannot be resolved that way are unknown calls (⊤).
+
+Summaries are computed bottom-up over strongly connected components;
+within a recursive SCC, summaries start at ⊥ and iterate to a fixpoint
+(the summary lattice is finite). A summary records, per pointer
+parameter and per tracked field path reachable from it:
+
+- **reads / writes**: the callee uses the object (caller must have it
+  `{live}`);
+- **frees / may-free**: the callee frees it on all / some paths,
+  separately for success and error returns;
+- **consumes / may-consume**: ownership moves into the callee
+  (stored somewhere reachable from another parameter or a global the
+  subset allows, or freed);
+- **return**: fresh object from allocator parameter i; borrows from
+  parameter j's object; untracked; or a struct with these per field;
+- **error behaviour**: which of the above hold on the error return
+  (needed for `errdefer` correctness at the caller);
+- **preconditions**: e.g. two pointer parameters must not alias when
+  the callee frees through one and reads the other. Checked at every
+  in-subset call site; assumed at entry points (A6).
+
+No annotations are required. Two escape hatches, both printed in the
+output as assumptions and counted in the coverage line:
+
+- `// zbc-sound-assume: <summary>` on an `extern` or `outside` function,
+  giving it a summary the caller then trusts. A wrong assumption is the
+  user's, and section 5 excludes it from the guarantee by name.
+- The std model table (A3): summaries for the std functions in the
+  subset, written by hand and versioned with the pinned Zig version.
+  Each entry cites the std source lines it was written from, so a
+  reviewer can check it.
+
+## 5. What "sound" is claimed relative to
+
+### 5.1 The claim
+
+Let `S` be the set of functions given the verdict `safe` by a run of
+`zbc --sound` on a project. Then, for every execution of the program
+that satisfies assumptions A1-A8 below:
+
+> No use-after-free, double free, invalid free, or leak (as defined in
+> 5.2) has its triggering operation inside the body of a function in
+> `S`, during a call to that function.
+
+"Triggering operation" is the use, the second free, the invalid free,
+or (for a leak) the function exit after which an object allocated
+during that call is unreachable and unfreed.
+
+The claim is per function and modular: it relies on the summaries of
+callees, which are themselves either computed (callees in the subset)
+or trusted (std models, `zbc-sound-assume`, A3 and A7). A `safe`
+function whose callee is `outside` is possible only if none of its
+tracked objects reaches that callee; otherwise it is `undecided`.
+
+### 5.2 Bug definitions
+
+Over a trace of allocator events (`alloc(a) -> b`, `free(a, b)`,
+`arena_deinit(r)`) and memory accesses (`access(p)`, `p` derived from
+block `b`):
+
+- **use-after-free**: `access(p)` with `p` derived from `b` after
+  `free(_, b)` or after `arena_deinit(r)` for the arena that produced
+  `b`, whether or not the memory has since been reused. Out-of-bounds
+  accesses are not covered.
+- **double free**: `free(_, b)` when `b` is already freed.
+- **invalid free**: `free(a, p)` where `p` is not the base of a live
+  block allocated by `a` (wrong allocator, derived pointer, or a
+  pointer not from any allocator).
+- **leak**: on exit from a call to `f` (normal or error), a block
+  allocated during that call through a non-arena allocator that is
+  not freed, not reachable from `f`'s return value, its parameters, or
+  memory reachable from them. Arena allocations leak only if the arena
+  itself is leaked (not `deinit`ed and unreachable). This is a
+  per-function definition: a block stored into a caller's struct is
+  the caller's to free, and is a leak in the caller if the caller
+  exits with it unreachable. A block that stays reachable from code
+  zbc did not analyse (another package, C) is not covered.
+
+### 5.3 Assumptions
+
+- **A1 Pinned Zig.** The program is compiled by the exact Zig version
+  zbc pins (today `build.zig.zon` says
+  `0.17.0-dev.607+456b2ec07`; the sound mode will pin one tagged
+  version and record it in its output), with its own std. A project
+  whose `minimum_zig_version` names another version is `outside`.
+- **A2 Allocator contract.** Every `std.mem.Allocator` implementation
+  in use obeys the std contract as modelled: `alloc`/`create` return a
+  fresh block disjoint from every live block, or `error.OutOfMemory`;
+  `free`/`destroy` end the block's lifetime; `realloc` either ends the
+  old block and returns a new one or extends in place as specified;
+  `ArenaAllocator.free` is a no-op and `deinit` ends all its blocks.
+  Allocator implementations themselves are not checked.
+- **A3 std models.** The std functions zbc models behave as their
+  model entries say. A mismatch between an entry and std's source at
+  the pinned version is a bug in zbc (fixable), not a counterexample
+  to the design.
+- **A4 No other undefined behaviour.** The execution has no undefined
+  or illegal behaviour outside the stated bug classes: no
+  out-of-bounds access, no data race, no reaching `unreachable`, no
+  integer overflow in `ReleaseFast`, no corruption of tracked memory
+  through untracked pointers. (In safe build modes many of these panic,
+  which ends the execution and is consistent with the claim.)
+- **A5 Single-threaded tracked memory.** No other thread accesses a
+  tracked object. Code that shares one is `outside` (3.3), but code
+  outside the analysed project could still do it.
+- **A6 Entry-point preconditions.** Every call into a function in `S`
+  from code zbc did not analyse (another package, C, a test harness)
+  satisfies that function's printed summary preconditions: pointer
+  arguments point to live blocks of the stated kind, and the stated
+  non-aliasing holds.
+- **A7 User assumptions.** Every `zbc-sound-assume` summary is true.
+  Each one is listed in the output.
+- **A8 What is compiled is what was analysed.** The source zbc read is
+  the source compiled; no build step generates or rewrites Zig source
+  that zbc did not see; `@import` resolution matches the build's
+  (zbc follows `build.zig` module wiring as today; unresolved imports
+  make dependent calls unknown).
+
+The TCB is: `std.zig.Ast` (the parser) at the pinned version, zbc's
+subset checker, CFG lowering, transfer functions, summary inference,
+std model table, and the assumptions above. None of it is mechanically
+verified.
+
+### 5.4 Judging a counterexample
+
+A report that the guarantee is broken is a **counterexample** when it
+has all of:
+
+1. a Zig source that `zbc --sound` (at a stated zbc commit) gives the
+   verdict `safe` for some function `f`, listing no assumptions the
+   counterexample relies on;
+2. a `zig test` (or `zig run`) under the pinned Zig version, using an
+   allocator that obeys A2 (for example the guard allocator of 6.2),
+   in which one of the bugs of 5.2 is triggered inside `f`;
+3. no violation of A4-A8 in that execution.
+
+A counterexample is a soundness bug: it blocks releases of `--sound`
+until fixed, gets a regression fixture, and is listed in the changelog.
+A report that needs an assumption broken is not a counterexample, but
+if the assumption was not stated clearly enough to see that, the doc
+is fixed.
+
+## 6. Test generation
+
+### 6.1 From finding to test
+
+For each candidate `bug`, the analysis emits a witness: the function,
+the sequence of branch decisions and error edges on the path, the
+allocation sites involved, and, for errors that come from allocation
+failure, which allocation (by count along the path) must fail.
+
+The generator writes a test into a **scratch copy** of the file
+(never the user's tree) so private functions are callable, then runs
+`zig test` on it with the pinned Zig:
+
+```zig
+// Appended to a scratch copy of src/owner.zig by `zbc --sound --confirm`.
+test "zbc: heap-double-free in Owner.reset (src/owner.zig:41)" {
+    var guard = zbc_check.GuardAllocator.init(std.testing.allocator);
+    defer guard.deinit(); // fails the test on leaks
+    const gpa = guard.allocator();
+
+    var o = try Owner.init(gpa);
+    o.reset(gpa); // witness: takes the `else` at line 38
+    // expected failure: double free of the block allocated at line 22
+}
+```
+
+Inputs come from the witness:
+
+- **Allocators**: every allocator parameter gets the guard allocator,
+  optionally wrapped in `std.testing.FailingAllocator` with the
+  `fail_index` the witness names. For "leak or double free on some
+  error path" findings where the index is not pinned down,
+  `std.testing.checkAllAllocationFailures` runs the function with every
+  allocation failing in turn (it exists in std today; its exact
+  signature is checked against the pinned version).
+- **Scalars and slices**: the witness's branch conditions over
+  integer, bool, enum, optional-null and slice-length parameters are
+  solved by a small enumerative search over boundary values (0, 1,
+  len-1, max, null, empty). No SMT solver in M1-M3.
+- **Receivers and struct parameters**: built by calling the struct's
+  own `init` (or a struct literal when every field has a default),
+  with the same rules applied to `init`'s parameters.
+- **Errors from non-allocator callees**: only when the callee is in
+  the subset and the witness also fixes its inputs; otherwise no test.
+
+A test **confirms** a finding only if it fails for the stated reason:
+the failure must be the expected panic or fault, attributed to the
+expected allocation site (the guard allocator records the allocating
+source location). A test that fails differently, or passes, does not
+confirm.
+
+### 6.2 The checking allocator
+
+`std.testing.allocator` is not enough on its own. On the Zig versions
+checked while writing this (the 0.18 dev line's `std.heap.SafeAllocator`
+and the older `DebugAllocator`), double frees and leaks are reported,
+but a read after free is not guaranteed to be caught; SafeAllocator's
+own header says most writes after free fault or are eventually
+detected. The testing allocator's implementation also changes between
+Zig versions.
+
+So zbc ships a small `GuardAllocator` in a test-support module the
+generated test imports:
+
+- one or more fresh pages per allocation, never reused during the test;
+- `free` marks the pages inaccessible (`mprotect`/`PROT_NONE` on POSIX,
+  `VirtualProtect` on Windows), so any later read or write faults;
+- a table of live and freed blocks, so a double free or invalid free
+  panics with the allocation's source location;
+- `deinit` fails the test on any live block, with its allocation site;
+- it forwards to a backing allocator (the testing allocator) for its
+  own metadata.
+
+It is slow and memory-hungry, which is fine for one test per finding.
+
+### 6.3 When no test can be generated
+
+The finding becomes `undecided` with the reason (for example
+"witness needs an I/O error from `std.fs.File.read`", "branch
+condition over a struct field the generator cannot set", "test passed:
+path appears infeasible"). It is printed with its witness, is never
+reported as `bug`, and still prevents the function from being `safe`.
+Users can turn an `undecided` into a `bug` by writing the reproducer
+themselves, or into `safe` by restructuring the code (CLR's README
+makes the same recommendation: prefer code shapes whose resource state
+is locally evident).
+
+### 6.4 M1: tests for today's findings
+
+M1 applies the same generator to the heuristic rules' findings (this is
+#50), setting the existing `Problem.verdict` to `confirmed` with the
+test as `witness`, or leaving it `unknown`. It is never set to
+`refuted` by a passing test; a passing test does not prove absence
+(the comment on `Verdict` in `src/problem.zig` already says this).
+
+The ceiling is known from the #18 assessment (closed): most heuristic
+rules describe bugs that neither panic nor touch the allocator
+(borrow, logic, ordering), so no allocator-based test can confirm
+them. M1 targets the rules whose bugs a checking allocator can observe:
+`heap-use-after-free`, `heap-double-free`, `heap-leak`,
+`arena-use-after-kill`, `allocator-mismatch`,
+`missing-errdefer-between-tries`, `missing-errdefer-on-out-param`,
+`free-then-try-realloc`, `defer-and-errdefer-free-overlap`,
+`duplicate-defer-free`, `interior-pointer-destroy`. The final list is
+part of M1's output, with every other rule marked "no oracle". The
+heuristic findings have no witness path today, so M1 also adds one to
+the flow rules (the CFG path the worklist took to the report).
+
+## 7. Coexistence with today's rules
+
+### 7.1 Shared parts
+
+| Shared | Separate |
+| --- | --- |
+| CLI entry, file discovery, parallel per-file driver (`src/main.zig`) | Subset checker |
+| Parser (`std.zig.Ast`), `FileCache`, `ProjectCache`, `@import` and `build.zig` module resolution | Call graph and bottom-up summary computation |
+| CFG blocks/edges and defer/errdefer replay from `cfg_builder.zig`, after M3 makes them exact; shared code gets the stricter behaviour, the heuristic transfer functions keep theirs | Abstract domain, join and transfer functions (`src/sound/`) |
+| `Problem`, `Note`, `Verdict`, rich/compact/JSON/SARIF printers | std model table, `GuardAllocator`, test generator |
+| Suppression syntax | — |
+
+The heuristic type engine, name classifiers and `FnSummary` stay in
+heuristic mode only (4.1).
+
+### 7.2 Modes
+
+- `zbc src/`: unchanged. Heuristic rules, exit 1 on findings.
+- `zbc --sound src/`: sound mode only. Does not run heuristic rules.
+- `zbc --sound --confirm src/`: also generates and runs tests, needs
+  the pinned `zig` on `PATH` (or `--zig=<path>`). Without `--confirm`,
+  candidate bugs are reported as `undecided (not confirmed: --confirm
+  not given)`, so the "every `bug` has a test" half still holds.
+- `zbc --confirm src/` (M1): heuristic mode, with confirmation for the
+  rules in 6.4.
+
+Suppressions: `// zbc-disable-line: <rule>` does not turn an `undecided`
+or `bug` into `safe`. A sound-mode suppression is an assumption
+(`zbc-sound-assume`) and is listed as one.
+
+### 7.3 Output and exit status
+
+Per function, one of: `safe`, `bug` (with message, witness, path of the
+generated test), `undecided` (with reason and witness when there is
+one), `outside` (with construct and span). The coverage line from 3.4
+ends every run, followed by the list of assumptions in force (A1's
+version, std model table version, every `zbc-sound-assume`).
+
+- JSON: one object per function verdict.
+- SARIF: `bug` as a result of `kind: "fail"`, `undecided` as
+  `kind: "open"`, `outside` as `kind: "notApplicable"`, `safe` as
+  `kind: "pass"` (omitted unless `--sarif-pass`).
+
+Exit status: 1 if any `bug`; otherwise 1 if `--strict` and any
+`undecided` or `outside` in the requested paths; otherwise 0. The
+default is not strict, because adopting `--sound` on an existing
+project will start with many `outside` functions.
+
+### 7.4 CI usage
+
+- `zbc --sound --confirm --baseline=sound.baseline src/` fails if a
+  function's verdict gets worse than the committed baseline (a `safe`
+  function becomes `undecided`/`outside`/`bug`, or counts of
+  `undecided` grow), and suggests rewriting the baseline when it
+  improves. (Zirakzigil's `zv-own` has a similar `--baseline` gate
+  for its counted-open items.)
+- New code can be required to be `safe` by path:
+  `--strict-paths=src/core/`.
+- The generated tests for `bug` verdicts can be written out with
+  `--emit-tests=<dir>` so CI artifacts carry the reproducers.
+- zbc's own CI adds: subset-checker fixtures, a seeded-bug suite
+  (every seeded bug in the subset must be `bug` or `undecided`, never
+  `safe`), and the differential oracle (9, M2).
+
+## 8. Prior art
+
+Each entry states only what the project's own README or docs say, read
+on 2026-12-11. Where a summary could be wrong it is marked.
+
+**CLR** ([ityonemo/clr](https://github.com/ityonemo/clr), "Checker of
+Lifetimes and other Refinement types"). Its README describes a Zig
+compiler plugin that transforms AIR into Zig source which performs the
+analysis, catching use-after-free, double free, leaks, allocator
+mismatch, stack escapes, undefined use, optional, union-variant and
+`@fieldParentPtr` misuse, and file descriptor misuse. It depends on a
+forked Zig compiler (a submodule) that routes AIR to external plugins
+(`-ofmt=air -fair-out=<plugin.so>`); the README lists Zig 0.15.2 and
+Linux as prerequisites. Its stated goal is "Rust-level memory safety
+guarantees" for Zig without changing the language, and it deliberately
+rejects some valid code whose lifecycle is ambiguous (for example
+conditionally closing a non-optional file). `LIMITATIONS.md` describes
+privileged models of std allocators, file descriptors and `HashMap`.
+zbc 2.0 takes from CLR: the strict-by-default stance on ambiguous
+lifecycles, base-pointer-only frees, and the evidence that AIR is the
+natural level for full Zig. We did not find a formal soundness statement
+in its README; one may exist elsewhere in the repository.
+
+**Zirakzigil** ([hotschmoe/zirakzigil](https://github.com/hotschmoe/zirakzigil)).
+Its README describes "a formalization layer for multi-contributor Zig":
+contracts (`zv.requires`/`ensures`), refinement and brand types,
+runtime ownership backstops (`zv.Linear`, generational handles), a
+static ownership checker `zv-own` over AIR, a Verus-style verifier
+`zvc` using Z3, and an assurance manifest. It says it needs no language
+fork and no new syntax; its AIR-reading layers use a pinned patched
+compiler build, `zig-zv` (its Phase 1, "one small compiler patch"). Its
+`docs/phase3.md` defines four verdicts for `zv-own` (`clean`,
+`COUNTED`, `FINDINGS`, `UNPROVEN` for constructs outside its supported
+fragment) and says `clean` is "a statement about the constructs the
+checker validated, not about the program", lists known silent classes,
+and reports 211 of 225 seeded mistakes found, 4 unproven, 7 missed.
+zbc 2.0's `safe`/`bug`/`undecided`/`outside` verdicts and the
+baseline gate are close to this design; the main differences are that
+zbc reads the AST of unannotated code with no patched compiler, and
+requires a generated failing test for every `bug`.
+
+**zwanzig** ([forketyfork/zwanzig](https://github.com/forketyfork/zwanzig)).
+Its README describes a static analyzer and linter for Zig combining
+AST/token rules with CFG-based, path-sensitive checkers, including a
+`store-violations-engine` for double free, leaks and use-after-free or
+use-after-close. Its docs say it reads types from the syntax tree, does
+not run Sema, and "does not generate or read ZIR"; interprocedural
+analysis is limited to simple direct calls within one file. (Two
+third-party summaries, ledger-calculus's proposal and xperf's lint
+guide, describe zwanzig's analysis as ZIR-based; zwanzig's own
+`docs/IMPLEMENTATION.md` says otherwise, and this doc follows it.) We did
+not find a soundness claim in its README.
+
+**RustBelt and Iris.** RustBelt (Jung, Jourdan, Krebbers, Dreyer,
+"RustBelt: Securing the Foundations of the Rust Programming Language",
+POPL 2018, <https://plv.mpi-sws.org/rustbelt/popl18/>) is a machine-checked
+(Coq) proof that a realistic subset of Rust's type system is sound,
+including the verification of some standard-library modules that use
+`unsafe`, built on the Iris separation-logic framework
+(<https://iris-project.org>). It is the reference point for what a
+proven soundness claim looks like: a formal semantics, a semantic
+model of types, and a proof. zbc 2.0 does none of that. It borrows the
+discipline of stating exactly what is trusted (5.3) and what a
+counterexample is (5.4).
+
+**ledger-calculus** ([rickyraz/ledger-calculus](https://github.com/rickyraz/ledger-calculus)).
+Rocq proofs of cut admissibility for a small linear-logic calculus of
+cancellable futures; its README says the repository has no Zig code
+and lists a longer roadmap targeting a Zig project's io_uring buffer
+protocol. Its proposal (`docs/ledger-calculus.md`, "Position") says
+Rust has a formal foundation (RustBelt, on Iris) and that "Zig does not
+yet have a RustBelt counterpart", and surveys CLR, Zirakzigil, zbc and
+zwanzig, noting that neither the zbc nor the zwanzig README states a
+soundness claim. That observation is accurate for zbc today and is
+part of the motivation for this document. zbc 2.0 does not change the
+first point: it is not a RustBelt counterpart for Zig.
+
+**Background techniques** (standard, cited for orientation):
+abstract interpretation (Cousot and Cousot, POPL 1977); the recency
+abstraction for heap allocation sites (Balakrishnan and Reps, SAS 2006);
+incorrectness logic for "every reported bug is real" (O'Hearn, POPL
+2020), which is the property the test-generation half gives by
+construction rather than by proof.
+
+## 9. Milestone plan
+
+Each milestone ends with a measurable exit check. No milestone claims
+more than its exit check shows.
+
+### M1 ([#50](https://github.com/ericsssan/zbc/issues/50)): subset spec and test generation for existing findings
+
+- This document, reviewed and merged.
+- Witness paths for flow-rule findings (CFG path to the report).
+- Test generator (6.1) and `GuardAllocator` (6.2), in a test-support
+  module; scratch-copy build with the pinned Zig.
+- `zbc --confirm`: sets `verdict = confirmed` with the test as witness
+  for the rules in 6.4, JSON and SARIF carry it (the fields exist).
+- Exit check: on `test/fixtures` and the external corpus in
+  `tools/metrics/external_corpus.json`, report per rule how many
+  findings were confirmed. Where the external corpus pins both a buggy
+  and a fixed upstream revision, the generated test must fail on the
+  buggy revision and pass (or not be generated) on the fixed one; any
+  generated test that fails on a fixed revision is a generator bug.
+  The confirmation rate is reported as is, whatever it is.
+
+### M2 ([#51](https://github.com/ericsssan/zbc/issues/51)): sound allocator-lifetime analysis
+
+- Subset checker with one fixture per row of 3.3.
+- Call graph and SCC summary computation (4.6); std model table v1
+  (Allocator, ArenaAllocator, the ArrayList subset).
+- Domain and transfer functions of 4.3 in `src/sound/`; UAF, double
+  free, invalid free, leak on normal exits.
+- `zbc --sound [--confirm]`, verdicts and output of 7.3.
+- **Differential oracle**: a generator of random in-subset programs
+  (allocations, frees, branches, loops, calls), each run under the
+  guard allocator over many inputs. Any dynamic bug in a function
+  zbc called `safe` is a soundness bug and blocks the milestone. This
+  is the main evidence for the claim, and it is only as good as the
+  generator's coverage of the subset; the generator's construct
+  coverage is reported alongside.
+- Exit check: zero oracle soundness failures over an agreed budget
+  (open question Q4); seeded-bug suite fully `bug`/`undecided`; the
+  `undecided` rate on the suite reported.
+
+### M3 ([#52](https://github.com/ericsssan/zbc/issues/52)): sound defer/errdefer cleanup
+
+- Exact defer/errdefer splicing on every exit (4.4), including
+  `return f()` of an error union (the #17 residue), `errdefer |err|`,
+  nested scopes, and `break`/`continue` out of scopes with defers.
+- Leak and double-free checks on error exits; error-edge summaries.
+- Test generation drives error paths with `FailingAllocator` and
+  `checkAllAllocationFailures`.
+- Exit check: a fixture matrix over {defer, errdefer} × {return,
+  try, return error.X, return f(), break, continue} × {free, no free,
+  double free}, each with an expected verdict; the oracle extended to
+  error paths with injected allocation failures.
+
+### M4 ([#53](https://github.com/ericsssan/zbc/issues/53)): evaluation on real projects
+
+- Run on [lbb00/xperf](https://github.com/lbb00/xperf) (which already runs
+  zbc in CI; its lint guide runs it with
+  `zig run scripts/repo.zig -- lint-all`) and on the repositories
+  in the `tools/metrics` external corpus.
+- Report per project: functions per verdict (subset coverage), the top
+  reasons for `outside`, confirmed `bug`s (each checked by a human and,
+  where possible, reported upstream by the maintainer), `undecided`
+  rate and its main causes, run time.
+- "False positive rate" for sound mode means: `undecided` verdicts
+  that a human judges safe. `bug` verdicts cannot be false positives
+  unless the test generator is wrong, and each one is checked.
+- Decision on the AIR backend (4.2) based on how much is `outside`
+  because of generics and comptime.
+
+## 10. Open questions and risks
+
+Open questions:
+
+- **Q1** What subset coverage on M4's projects makes the AST approach
+  worth continuing, and what triggers the AIR backend? Proposed: if
+  generics/comptime account for most `outside` functions in the
+  allocation-heavy parts of the evaluated projects, start the AIR
+  spike. A number is to be agreed before M4 runs, not after.
+- **Q2** Which exact Zig version to pin for sound mode. zbc's
+  `build.zig.zon` currently names a 0.17 dev build, and the testing
+  allocator and std APIs differ between 0.17 and the 0.18 dev line. A
+  tagged release is preferable for A1.
+- **Q3** Whether to add a bounded path-sensitive pass for `undecided`
+  cases caused by correlated branches, and how much it moves.
+- **Q4** The oracle budget for M2/M3 exit (programs × inputs), and
+  whether oracle findings against `safe` are tracked as issues
+  publicly.
+- **Q5** Whether `zbc-sound-assume` is a comment or a separate file
+  (comments travel with code; a file is easier to audit).
+- **Q6** Whether entry-point preconditions (A6) should be checked at
+  runtime in generated tests or by a debug-mode shim.
+
+Risks:
+
+- **R1 zbc itself is unverified.** The guarantee is only as good as
+  the subset checker, lowering and transfer functions, and
+  `cfg_builder.zig` alone is over 6,000 lines. Mitigations: the sound
+  path is separate and smaller than the heuristic one; the
+  differential oracle; seeded-bug suites; adversarial review rounds
+  (Zirakzigil's `phase3.md` reports that each of its review rounds
+  found silent misses, which is the realistic expectation). The doc
+  and the output say "sound by design, not by proof".
+- **R2 The subset may be too small to matter.** Real Zig code uses
+  generics and containers of owning elements everywhere. If M4 shows
+  low coverage, the honest result is a narrow tool or an AIR backend,
+  not a widened claim.
+- **R3 `undecided` may dominate.** A sound analysis without path
+  sensitivity can leave many functions `undecided` on correct code.
+  If that happens, users will ignore the mode; Q3 is the response.
+- **R4 Zig churn.** The std allocator API, container APIs and the
+  testing allocator change between versions (`DebugAllocator` was
+  previously `GeneralPurposeAllocator`; `ArrayList` became unmanaged by
+  default). Each version bump means re-checking the model table and
+  generator. An AIR backend would add compiler-internal churn on top.
+- **R5 Test generation coverage.** Many witnesses need inputs the
+  generator cannot build (I/O errors, complex structs), so many
+  candidates will stay `undecided`. This weakens usefulness, not
+  soundness.
+- **R6 Guard allocator portability.** Page protection is POSIX and
+  Windows only; WASI and freestanding targets cannot run confirmation
+  tests and get `undecided` for every candidate.
+- **R7 Scope creep from heuristic mode.** Sharing code with the
+  heuristic path risks importing its false-positive-avoiding shortcuts
+  into sound mode. Shared code is limited to what 7.1 lists, and the
+  sound path's tests fail on any `.plain`-on-disagreement join or
+  "unknown call frees nothing" assumption.
