@@ -22,7 +22,8 @@
 //! What we DON'T model (yet):
 //!   - error-UNION returns (`return foo()` yielding `!T`): the success
 //!     vs error path isn't forked, so errdefers are not replayed there
-//!     (sound: a residual false-negative, never a false-positive)
+//!     (a residual false-negative, never a false-positive; "sound" here
+//!     meant only that, and is reworded when docs/SOUNDNESS.md M3 lands)
 //!   - generics / comptime
 //!   - for-loop iteration variable origin (treated as .plain)
 //!   - switch-case pattern bindings (treated as .plain)
