@@ -15,9 +15,10 @@ with `// zbc-disable-line: <rule-id>` (see [Suppressions](#suppressions)).
 
 Known limits, all tracked in the open:
 
-- Rules miss bugs. On the labeled fixture corpus, overall recall is 85%
-  (47 of 55 expected findings) and precision is 96% (2 false positives);
-  four rules miss their own fixtures
+- Rules miss bugs. On zbc's own labeled fixtures, recall is 85% (47 of 55)
+  and precision 96% (2 false positives); these are the cases the rules
+  were written for. On a small external corpus of real code, zbc finds 4
+  of 6 labeled bugs. Four rules miss their own fixtures
   ([#41](https://github.com/ericsssan/zbc/issues/41),
   [`tools/metrics`](tools/metrics/README.md)).
 - A file that does not parse is reported as clean, with exit 0
@@ -30,6 +31,9 @@ Known limits, all tracked in the open:
 Proof-based verification establishes that a property holds on every
 path. zbc only flags paths that look wrong, so treat its output as a
 review aid, not as a guarantee.
+
+To report a false positive or a missed bug, see
+[False positives and missed bugs](#false-positives-and-missed-bugs).
 
 ## Example
 
