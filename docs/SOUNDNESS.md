@@ -98,23 +98,43 @@ guesses: a construct it does not recognise is out.
 Some rows of 3.3 talk about "tracked" memory or pointers. Membership
 never depends on which values the flow analysis later tracks. Where a
 row needs to know whether a value may hold heap pointers, it uses a
-**pointer-type pre-pass** that is also syntactic: a type *may hold a
-pointer* if it is a pointer, slice, optional of either, `std.mem.Allocator`,
-or a project struct/union/array whose declared field or element types
-(read from the declarations in the AST, following project type aliases
-and imports) may hold a pointer. The type of an expression is taken
-from an explicit annotation, a declared parameter, field or return
-type, or the std model table entry of the call that produced it.
-When the pre-pass cannot name a type this way (an inferred local with
-no annotation whose initializer is not a modelled call, a type from a
-module zbc does not read), the type counts as *may hold a pointer*.
+**pointer-type pre-pass** that is also syntactic. The rule is
+inverted: a type *may hold a pointer* unless the pre-pass proves it
+holds none. A type is proved pointer-free only if it is a primitive
+integer, float, `bool`, enum or `void`; an array of pointer-free
+elements; or a project struct/union whose declared field types (read
+from the declarations in the AST) are all pointer-free. Everything else
+may hold a pointer, including error unions (`anyerror!*T`, `E![]u8`),
+tuples and anonymous structs, vectors, types written with `@TypeOf` or
+`@Type`, and every type not declared in the project (std types such as
+`std.ArrayListUnmanaged(u8)`, so `[]std.ArrayListUnmanaged(u8)` may
+hold a pointer) unless its std model table entry says it holds none.
+A project type alias (`const T = U;`) is followed to its target; an
+alias whose target the pre-pass cannot resolve in the project, a name
+brought in by `usingnamespace`, and any name reached through `@import`
+of a module outside the project all count as *may hold a pointer*.
+The type of an expression is taken from an explicit annotation, a
+declared parameter, field or return type, or the std model table entry
+of the call that produced it. When the pre-pass cannot name a type
+this way (an inferred local with no annotation whose initializer is
+not a modelled call), the type counts as *may hold a pointer*.
 So every rule below that says "tracked" means "may hold a pointer by
 the pre-pass", and errs towards `outside`.
 
 The pointer-provenance builtins are stricter still: any `@ptrCast`,
-`@alignCast`, `@ptrFromInt`, `@intFromPtr`, `@fieldParentPtr` or
-`@bitCast` to or from a pointer type anywhere in a function makes it
-`outside`, whatever memory it touches.
+`@alignCast`, `@ptrFromInt`, `@intFromPtr`, `@fieldParentPtr`,
+`@constCast`, `@volatileCast`, `@addrSpaceCast`, or `@bitCast` to or
+from a type that may hold a pointer by the pre-pass (so an extern
+struct with a pointer field bitcast to `[16]u8` counts) anywhere in a
+function makes it `outside`, whatever memory it touches. The same goes
+for the std functions that reinterpret values as bytes or bytes as
+values, which can launder pointer bytes without a banned builtin (for
+example `@memcpy(&buf, std.mem.asBytes(&owner))` followed by
+`std.mem.bytesToValue(Owner, &buf)`): any call to `std.mem.asBytes`,
+`toBytes`, `sliceAsBytes`, `bytesAsSlice`, `bytesAsValue` or
+`bytesToValue` makes the function `outside`, and the std model table
+must mark any other std function with the same effect as
+provenance-breaking, which also makes its caller `outside`.
 
 Calls are handled at the call site, not by membership. A function in
 the subset may call a function that is `outside`. The call is then
@@ -152,7 +172,7 @@ the rest.
 | --- | --- |
 | Generic function bodies (`comptime T: type`, `anytype`, `inline` params), `inline for` / `inline while`, `inline else` prongs, comptime-computed types and control flow beyond target checks | The analysis works on source without Sema ([4.2](#42-which-ir)): it cannot know what each instantiation does. |
 | `async`/`await`, `std.Io` async/concurrent APIs, `std.Thread.spawn` or atomics on any operand whose type may hold a pointer (3.1 pre-pass), any value whose type may hold a pointer passed to a thread entry point | Assumption A5 is single-threaded access to tracked memory. |
-| Any `@ptrCast`, `@alignCast`, `@ptrFromInt`, `@intFromPtr`, `@fieldParentPtr`, or `@bitCast` to or from a pointer type, anywhere in the function (no exception for untracked memory, see 3.1); `[*]` pointer arithmetic; extern/packed/untagged unions containing pointers | Breaks provenance: the analysis can no longer tell which object a pointer refers to. |
+| Any `@ptrCast`, `@alignCast`, `@ptrFromInt`, `@intFromPtr`, `@fieldParentPtr`, `@constCast`, `@volatileCast`, `@addrSpaceCast`, or `@bitCast` to or from a type that may hold a pointer (3.1 pre-pass), anywhere in the function (no exception for untracked memory, see 3.1); calls to `std.mem.asBytes`, `toBytes`, `sliceAsBytes`, `bytesAsSlice`, `bytesAsValue`, `bytesToValue` or any std function the model table marks provenance-breaking; `[*]` pointer arithmetic; extern/packed/untagged unions containing pointers | Breaks provenance: the analysis can no longer tell which object a pointer refers to. |
 | `extern` functions, `@cImport`, `export`/`callconv(.c)` functions called from outside Zig, inline `asm`, raw syscalls (`mmap`, `munmap`) on tracked memory | No body to analyse and no Zig-level contract. A call to one with a tracked object as argument also forces ⊤ on that object. |
 | Function pointers and user vtables (indirect calls), except the `std.mem.Allocator` vtable, which A2 trusts | Target unknown without a points-to analysis over code. |
 | User-defined `std.mem.Allocator` implementations (the implementation code) | Trusted by A2 when used; their own bodies are not checked. |
@@ -603,10 +623,13 @@ Inputs come from the witness:
   `init`, is injected. An allocator the code names directly
   (`std.heap.page_allocator`, `std.heap.c_allocator`,
   `std.heap.smp_allocator`) or reads from a global or from a struct
-  field the test cannot set is not; in the scratch copy the generator
-  rewrites such a direct reference to the guard allocator when the
-  reference is a plain expression it can replace, and otherwise leaves
-  the finding `undecided` with the reason "allocator not injectable".
+  field the test cannot set is not. The rewrite is all-or-nothing: in
+  the scratch copy the generator rewrites every reference to that
+  allocator reachable from the test (in the function under test and in
+  everything it calls) to the guard allocator. If any one of those
+  references is not a plain expression it can replace, nothing is
+  rewritten and the finding is `undecided` with the reason "allocator
+  not injectable".
 - Every injectable allocator parameter gets the guard allocator,
   optionally wrapped in `std.testing.FailingAllocator` with the
   `fail_index` the witness names. For "leak or double free on some
