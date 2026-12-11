@@ -8,11 +8,11 @@
     "expect_not": 91
   },
   "overall": {
-    "tp": 47,
-    "fp": 2,
-    "fn": 8,
-    "precision": 0.9592,
-    "recall": 0.8545
+    "tp": 55,
+    "fp": 0,
+    "fn": 0,
+    "precision": 1.0,
+    "recall": 1.0
   },
   "rules": {
     "aliased-heap-dupe": {
@@ -37,11 +37,11 @@
       "recall": 1.0
     },
     "borrowed-slice-into-out-param": {
-      "tp": 0,
+      "tp": 1,
       "fp": 0,
-      "fn": 1,
-      "precision": null,
-      "recall": 0.0
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
     },
     "borrowed-slice-into-stack-buffer-returned": {
       "tp": 1,
@@ -136,9 +136,9 @@
     },
     "missing-errdefer-between-tries": {
       "tp": 3,
-      "fp": 1,
+      "fp": 0,
       "fn": 0,
-      "precision": 0.75,
+      "precision": 1.0,
       "recall": 1.0
     },
     "missing-errdefer-on-out-param": {
@@ -163,18 +163,18 @@
       "recall": 1.0
     },
     "partial-union-write": {
-      "tp": 0,
+      "tp": 4,
       "fp": 0,
-      "fn": 4,
-      "precision": null,
-      "recall": 0.0
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
     },
     "publish-then-touch-self": {
-      "tp": 0,
+      "tp": 2,
       "fp": 0,
-      "fn": 2,
-      "precision": null,
-      "recall": 0.0
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
     },
     "realloc-byte-count": {
       "tp": 1,
@@ -234,9 +234,9 @@
     },
     "tagged-union-payload-early-exit": {
       "tp": 0,
-      "fp": 1,
+      "fp": 0,
       "fn": 0,
-      "precision": 0.0,
+      "precision": null,
       "recall": null
     },
     "tagged-union-retag-with-old-payload-read": {
@@ -247,11 +247,11 @@
       "recall": 1.0
     },
     "union-deinit-without-inert-reset": {
-      "tp": 0,
+      "tp": 1,
       "fp": 0,
-      "fn": 1,
-      "precision": null,
-      "recall": 0.0
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
     },
     "unreleased-factory-handle": {
       "tp": 1,
@@ -275,6 +275,7 @@
       "arraylist-items-slice\ttest/fixtures/arraylist_items_slice.zig:19",
       "arraylist-items-slice\ttest/fixtures/arraylist_items_slice.zig:26",
       "asymmetric-field-free\ttest/fixtures/asymmetric_field_free.zig:14",
+      "borrowed-slice-into-out-param\ttest/fixtures/borrowed_slice_into_out_param.zig:28",
       "borrowed-slice-into-stack-buffer-returned\ttest/fixtures/borrowed_slice_into_stack_buffer_returned.zig:24",
       "clobbered-by-struct-reset\ttest/fixtures/clobbered_by_struct_reset.zig:21",
       "dead-errdefer-in-result-fn\ttest/fixtures/dead_errdefer_in_result_fn.zig:21",
@@ -303,6 +304,12 @@
       "move-out-without-restore\ttest/fixtures/move_out_without_restore.zig:21",
       "overwrite-without-deinit\ttest/fixtures/overwrite_without_deinit.zig:45",
       "overwrite-without-deinit\ttest/fixtures/overwrite_without_deinit.zig:76",
+      "partial-union-write\ttest/fixtures/partial_union_write.zig:37",
+      "partial-union-write\ttest/fixtures/partial_union_write.zig:72",
+      "partial-union-write\ttest/fixtures/partial_union_write.zig:95",
+      "partial-union-write\ttest/fixtures/partial_union_write.zig:124",
+      "publish-then-touch-self\ttest/fixtures/publish_then_touch_self.zig:28",
+      "publish-then-touch-self\ttest/fixtures/publish_then_touch_self.zig:42",
       "realloc-byte-count\ttest/fixtures/realloc_byte_count.zig:10",
       "ref-before-ownership-transfer\ttest/fixtures/ref_before_ownership_transfer.zig:35",
       "reset-skips-pooled-resource-release\ttest/fixtures/reset_skips_pooled_resource_release.zig:28",
@@ -315,23 +322,12 @@
       "slice-of-arena-into-heap\ttest/fixtures/slice_of_arena_into_heap.zig:37",
       "stack-fallback-escape\ttest/fixtures/stack_fallback_escape.zig:26",
       "tagged-union-retag-with-old-payload-read\ttest/fixtures/tagged_union_retag_with_old_payload_read.zig:20",
+      "union-deinit-without-inert-reset\ttest/fixtures/union_deinit_without_inert_reset.zig:24",
       "unreleased-factory-handle\ttest/fixtures/unreleased_factory_handle.zig:18",
       "unreleased-refs-on-error\ttest/fixtures/unreleased_refs_on_error.zig:37"
     ],
-    "fn": [
-      "borrowed-slice-into-out-param\ttest/fixtures/borrowed_slice_into_out_param.zig:24",
-      "partial-union-write\ttest/fixtures/partial_union_write.zig:20",
-      "partial-union-write\ttest/fixtures/partial_union_write.zig:52",
-      "partial-union-write\ttest/fixtures/partial_union_write.zig:75",
-      "partial-union-write\ttest/fixtures/partial_union_write.zig:104",
-      "publish-then-touch-self\ttest/fixtures/publish_then_touch_self.zig:22",
-      "publish-then-touch-self\ttest/fixtures/publish_then_touch_self.zig:36",
-      "union-deinit-without-inert-reset\ttest/fixtures/union_deinit_without_inert_reset.zig:22"
-    ],
-    "fp_known": [
-      "missing-errdefer-between-tries\ttest/fixtures/fd_write_after_close.zig:11",
-      "tagged-union-payload-early-exit\ttest/fixtures/partial_union_write.zig:118"
-    ],
+    "fn": [],
+    "fp_known": [],
     "fp_unlabeled": [],
     "unlabeled": []
   }

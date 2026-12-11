@@ -102,6 +102,17 @@ fn checkBody(
         // Find the matching `}` of the outer literal.
         const rbrace = matchBrace(tags, t + 2, last) orelse continue;
 
+        // A bare local `var` dies with the frame when the `try`
+        // propagates, so nobody can read the half-written union —
+        // unless a `defer`/`errdefer` reads it on the way out, or its
+        // address escapes (`&x`).  Skip the frame-local case only.
+        if (lhs_start == lhs_end and
+            frameLocalUnobservedOnExit(tree, first, last, tree.tokenSlice(lhs_end)))
+        {
+            t = rbrace;
+            continue;
+        }
+
         // Scan inside `.{ ... }` for `keyword_try`; fire at the first one.
         var u: Ast.TokenIndex = t + 3;
         while (u < rbrace) : (u += 1) {
@@ -112,6 +123,56 @@ fn checkBody(
         }
         t = rbrace;
     }
+}
+
+/// True iff `name` is declared `var <name>` inside `[first, last]`
+/// (a frame-local, not a container-level global), no `defer` /
+/// `errdefer` in the body mentions it, and its address is never
+/// taken (`&name`).  Then an early exit leaves the half-written
+/// union in a dead frame slot that nothing reads.
+fn frameLocalUnobservedOnExit(
+    tree: *const Ast,
+    first: Ast.TokenIndex,
+    last: Ast.TokenIndex,
+    name: []const u8,
+) bool {
+    const tags = tree.tokens.items(.tag);
+    var declared = false;
+    var t: Ast.TokenIndex = first;
+    while (t < last) : (t += 1) {
+        switch (tags[t]) {
+            .keyword_var => {
+                if (tags[t + 1] == .identifier and std.mem.eql(u8, tree.tokenSlice(t + 1), name))
+                    declared = true;
+            },
+            .ampersand => {
+                if (tags[t + 1] == .identifier and std.mem.eql(u8, tree.tokenSlice(t + 1), name))
+                    return false;
+            },
+            .keyword_defer, .keyword_errdefer => {
+                // Body: `{ ... }` block (after an optional `|err|`)
+                // or a single statement up to `;`.
+                var b = t + 1;
+                if (b <= last and tags[b] == .pipe) {
+                    b += 1;
+                    while (b <= last and tags[b] != .pipe) : (b += 1) {}
+                    b += 1;
+                }
+                if (b > last) return false;
+                const end = if (tags[b] == .l_brace)
+                    (matchBrace(tags, b, last) orelse return false)
+                else
+                    (tokens.findStmtSemicolon(tags, b, last) orelse return false);
+                var k = b;
+                while (k <= end) : (k += 1) {
+                    if (tags[k] == .identifier and std.mem.eql(u8, tree.tokenSlice(k), name))
+                        return false;
+                }
+            },
+            else => {},
+        }
+    }
+    return declared;
 }
 
 /// True iff the anonymous literal at `period_tok` (`.` followed by `{`)
@@ -224,6 +285,60 @@ test "tagged-union-payload-early-exit: multi-field literal with try does not fir
         \\    }
         \\};
         \\fn f() !u32 { return 0; }
+        \\
+    );
+}
+
+test "tagged-union-payload-early-exit: frame-local var does not fire (issue #41)" {
+    // `x` dies with the frame when the `try` propagates; nothing can
+    // read the half-written union.
+    try testing.expectNoFire(check,
+        \\const U = union(enum) { none, zlib: *u32 };
+        \\fn localVar() !void {
+        \\    var x: U = .none;
+        \\    x = .{ .zlib = try init() };
+        \\    _ = x;
+        \\}
+        \\fn init() !*u32 { return error.Failed; }
+        \\
+    );
+}
+
+test "tagged-union-payload-early-exit: local var read by errdefer fires (issue #41)" {
+    try testing.expectFires(check, R,
+        \\const U = union(enum) { none, zlib: *u32 };
+        \\fn localVar() !void {
+        \\    var x: U = .none;
+        \\    errdefer deinit(x);
+        \\    x = .{ .zlib = try init() };
+        \\}
+        \\fn deinit(_: U) void {}
+        \\fn init() !*u32 { return error.Failed; }
+        \\
+    );
+}
+
+test "tagged-union-payload-early-exit: local var whose address escapes fires (issue #41)" {
+    try testing.expectFires(check, R,
+        \\const U = union(enum) { none, zlib: *u32 };
+        \\fn localVar(out: **U) !void {
+        \\    var x: U = .none;
+        \\    out.* = &x;
+        \\    x = .{ .zlib = try init() };
+        \\}
+        \\fn init() !*u32 { return error.Failed; }
+        \\
+    );
+}
+
+test "tagged-union-payload-early-exit: container-level var still fires (issue #41)" {
+    try testing.expectFires(check, R,
+        \\const U = union(enum) { none, zlib: *u32 };
+        \\var global: U = .none;
+        \\fn setGlobal() !void {
+        \\    global = .{ .zlib = try init() };
+        \\}
+        \\fn init() !*u32 { return error.Failed; }
         \\
     );
 }

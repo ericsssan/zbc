@@ -196,6 +196,18 @@ fn checkFn(
                         break;
                     }
                 },
+                .identifier => {
+                    // Released before the next `try`: an unconditional
+                    // `X.close();` / `X.deinit();` statement at the
+                    // binding's own block level.  Nothing is left to
+                    // leak when the later `try` propagates.  A release
+                    // inside a nested block (`catch { X.close(); return; }`)
+                    // is conditional and doesn't count.
+                    if (depth == 0 and isUnconditionalRelease(tree, tags, u, last, b.x_name)) {
+                        has_cleanup = true;
+                        break;
+                    }
+                },
                 .keyword_try => {
                     found_try = true;
                     // Consumption-by-call skip: if the next `try`'s
@@ -610,6 +622,32 @@ fn typeHasDeinitProject(
     return true;
 }
 
+/// True iff `tok` starts a statement `<x_name>.<close|deinit|destroy>(`.
+/// The caller checks that the statement sits at the binding's own
+/// block level (depth 0), so it runs on every path that reaches the
+/// next `try`.
+fn isUnconditionalRelease(
+    tree: *const Ast,
+    tags: []const std.zig.Token.Tag,
+    tok: Ast.TokenIndex,
+    last: Ast.TokenIndex,
+    x_name: []const u8,
+) bool {
+    if (tok == 0 or tok + 3 > last) return false;
+    if (!std.mem.eql(u8, tree.tokenSlice(tok), x_name)) return false;
+    switch (tags[tok - 1]) {
+        .semicolon, .l_brace, .r_brace => {},
+        else => return false,
+    }
+    if (tags[tok + 1] != .period) return false;
+    if (tags[tok + 2] != .identifier) return false;
+    if (tags[tok + 3] != .l_paren) return false;
+    const m = tree.tokenSlice(tok + 2);
+    return std.mem.eql(u8, m, "close") or
+        std.mem.eql(u8, m, "deinit") or
+        std.mem.eql(u8, m, "destroy");
+}
+
 /// True iff the `defer` / `errdefer` at `kw` mentions `x_name` in
 /// its (inline or block) body.  Any mention is treated as cleanup
 /// — covers receiver form (`X.cleanup()`) AND arg form
@@ -869,4 +907,44 @@ test "non-fromJS method doesn't fire" {
     );
     defer freeProblems(gpa, &problems);
     try std.testing.expectEqual(@as(usize, 0), problems.items.len);
+}
+
+test "file closed before the next try doesn't fire (issue #41)" {
+    // `file.close()` runs before `try file.writeAll(...)`, so the
+    // later error path has nothing left to leak.
+    try testing.expectNoFire(check,
+        \\const std = @import("std");
+        \\pub fn buggy(dir: std.fs.Dir) !void {
+        \\    const file = try dir.createFile("x", .{});
+        \\    file.close();
+        \\    try file.writeAll("hi");
+        \\}
+    );
+}
+
+test "close only inside a catch block still fires (issue #41)" {
+    // The release runs only on the catch path; the success path
+    // reaches the next `try` with `file` still open.
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\pub fn f(dir: std.fs.Dir) !void {
+        \\    const file = try dir.createFile("x", .{});
+        \\    file.writeAll("a") catch {
+        \\        file.close();
+        \\        return;
+        \\    };
+        \\    try file.writeAll("b");
+        \\}
+    );
+}
+
+test "close under an if before the next try still fires (issue #41)" {
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\pub fn f(dir: std.fs.Dir, c: bool) !void {
+        \\    const file = try dir.createFile("x", .{});
+        \\    if (c) file.close();
+        \\    try file.writeAll("b");
+        \\}
+    );
 }

@@ -4,10 +4,14 @@
 
 const std = @import("std");
 
+// Like bun's `ZigString.init(slice)`, the result points into its
+// argument.  (A stub that ignores its argument is rightly treated as
+// returning independent memory, and the rule stays quiet.)
 const ZigString = struct {
-    ptr: usize = 0,
-    pub fn init(_: anytype) ZigString {
-        return .{};
+    ptr: [*]const u8,
+    len: usize,
+    pub fn init(buf: Utf8Buf) ZigString {
+        return .{ .ptr = buf.bytes.ptr, .len = buf.bytes.len };
     }
 };
 
@@ -34,6 +38,6 @@ pub fn parseBuggy(query_string: *ZigString) !void {
 // }
 
 // Control — no defer, no fire.
-pub fn parseSafe(out: *ZigString, src: []const u8) !void {
+pub fn parseSafe(out: *ZigString, src: Utf8Buf) !void {
     out.* = ZigString.init(src); // zbc-expect-not: borrowed-slice-into-out-param
 }

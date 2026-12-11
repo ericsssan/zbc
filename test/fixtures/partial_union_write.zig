@@ -1,4 +1,13 @@
 // oven-sh/bun#29422 — partial-union-write across all 4 site shapes.
+//
+// The rule reports a `try` exit only when an `errdefer` in the same fn
+// observes the half-written union (ca8aeee / ded75d3 narrowed it that
+// way to cut false positives).  In bun, the Decompressor and Body sites
+// were observed later, by `reset()` and by GC finalize, which needs
+// cross-function tracking (#20).  Sites 1 and 2 below therefore carry
+// the in-fn `errdefer this.deinit()` observer that the Listener.zig
+// site had.  Sites 3 and 4 return normally on the catch path, so the
+// caller keeps using the stale union and no errdefer is needed.
 
 const std = @import("std");
 
@@ -12,7 +21,15 @@ const Decompressor = union(enum) {
     none,
     zlib: *Reader,
 
+    fn deinit(this: *Decompressor) void {
+        switch (this.*) {
+            .zlib => |r| r.deinit(std.heap.page_allocator),
+            .none => {},
+        }
+    }
+
     fn init(this: *Decompressor) !void {
+        errdefer this.deinit();
         if (this.* == .none) {
             // BUG: tag is written first; if the try fails, this.* is
             // left as .{ .zlib = <garbage> } and a later deinit
@@ -46,7 +63,10 @@ const Value = union(enum) {
     Empty,
     Locked: struct { readable: Strong, global: usize },
 
+    fn deinit(_: *Value) void {}
+
     fn bodify(this: *Value, value: usize, globalThis: usize) !void {
+        errdefer this.deinit();
         // BUG: same as site 1 but the try is nested inside an inner
         // struct literal.  Token-scan still catches it.
         this.* = .{ // zbc-expect: partial-union-write
