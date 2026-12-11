@@ -355,8 +355,9 @@ during this call:
 
 - `{freed}`: fine.
 - must-reachable from the return value or from a parameter's entry
-  object, through must edges whose holders are not freed: ownership
-  has left the function; fine.
+  object, through must edges whose holders are all `{live}` (a holder
+  in state `{live, freed}` or ⊤ does not count as part of a must
+  path): ownership has left the function; fine.
 - `{live}` and not may-reachable from any of those roots: candidate
   leak.
 - otherwise (`{live, freed}`, ⊤, or reachable only on some paths):
@@ -620,7 +621,15 @@ generated test imports:
   block, its allocation site and its free site. Without that mapping a
   segfault cannot be told apart from any other crash and would not
   confirm the finding (6.1). The handler is part of `GuardAllocator`
-  and is installed only in generated tests;
+  and is installed only in generated tests. std installs its own
+  segfault handler by default in safe builds (0.17.0:
+  `std.options.enable_segfault_handler`, `lib/std/debug.zig:571` and
+  `:1539-1540`), which would print a generic message and never consult
+  the guard table. The generated test root therefore sets
+  `pub const std_options: std.Options = .{ .enable_segfault_handler = false };`
+  so the guard handler is the only one. If a later Zig version makes
+  that impossible, the fallback is to install the guard handler after
+  std's and chain to std's for addresses the guard table does not own;
 - `deinit` fails the test on any live block, with its allocation site;
 - it forwards to a backing allocator (the testing allocator) for its
   own metadata.
