@@ -204,8 +204,9 @@ fresh-local at a call if all of these hold:
   of another tracked object), and no pointer into a local whose
   storage reaches the object through any chain of locals has been
   stored anywhere other than this function's locals. "Pointer into a
-  local" means `&loc`, `&loc.f`, `loc[a..b]`, and any of these inside
-  an optional or error union; "reaches through a chain of locals"
+  local" means `&loc` followed by any chain of `.f` / `[i]` (e.g.
+  `&loc`, `&loc.f`, `&loc[i]`, `&loc.f.g`), plus `loc[a..b]`, and any
+  of these inside an optional or error union; "reaches through a chain of locals"
   uses the same containers as *passed to a callee* below (structs,
   tuples, arrays, slices of local arrays, optionals, error unions, and
   multi-level pointers such as `&&loc` or `&ptr_to_loc`). So
@@ -273,12 +274,15 @@ defined recursively:
 - `std.heap.c_allocator` and `std.heap.smp_allocator`, named
   directly, are exempt: they have no user-reachable state that can
   free blocks wholesale or list live blocks. `std.heap.page_allocator`
-  is exempt only when the root module declares no
-  `os.heap.page_allocator` override (0.17.0 `lib/std/heap.zig:339-342`
-  lets the root swap in its own allocator); on wasm it is
-  `WasmAllocator`, which is still stateless to user code;
+  is exempt only when the root module of every build and test
+  artifact analysed (including any custom test runner) declares no
+  `os.heap.page_allocator` override (Zig 0.17.0
+  `lib/std/heap.zig:339-342` lets the root swap in its own
+  allocator). Without an override it is assumed stateless to user
+  code on the targets checked: `PageAllocator`, and `WasmAllocator`
+  on wasm (Zig 0.17.0);
 - `std.testing.allocator` is **not** exempt: its state,
-  `std.testing.allocator_instance` (0.17.0 `lib/std/testing.zig:20`),
+  `std.testing.allocator_instance` (Zig 0.17.0 `lib/std/testing.zig:20`),
   is a `pub var` `SafeAllocator`, so any code can read its bookkeeping
   to find live blocks and free them, call `deinit` on it (freeing
   every live block), or reassign or save and restore it. It is treated
@@ -299,10 +303,13 @@ No other function can reach the state of an exempt wrapper, so none
 can reset it or read the addresses it records. The fresh-local test
 on a wrapper applies to its state value: a copy (`var b = arena;
 b.allocator()`) is a second state that aliases the same blocks, so
-the copy is an owner duplicate (3.3, struct copies that duplicate an
-owner) and the function is `outside`. Calls to the `Allocator`
-methods in the std model table (`create`, `alloc`, `free`, ...) do
-not escape the wrapper's state; every other call does: passing
+any by-value copy of a wrapper's state makes the function `outside`
+(3.3, struct copies that duplicate an owner), even if only one copy
+is used afterwards. Calls to the methods in the `Allocator` API row
+of the std model table (`create`, `destroy`, `alloc`, `free`,
+`realloc`, `dupe`, `dupeZ`, and `resize`/`remap` when modelled), and
+the wrapper's own `deinit`/`reset` on the local, do not escape the
+wrapper's state; every other call does: passing
 `arena.allocator()` to any callee, in the subset or not, escapes the
 arena, so its chain is no longer exempt.
 
@@ -344,7 +351,7 @@ the rest.
 | User-defined `std.mem.Allocator` implementations (the implementation code) | Trusted by A2 when used; their own bodies are not checked. |
 | Tracked objects stored in globals, `threadlocal`s, or in heap objects beyond the field-depth bound k | The abstract state is per-call; globals would need whole-program state. |
 | Tracked objects inside containers other than the modelled ones, or as container elements | Needs per-container models with element ownership. |
-| `@memcpy`, `@memset`, `std.mem.copyForwards`, `std.mem.copyBackwards`, or any std function the model table marks element-copying, whose element type may hold a pointer (3.1 pre-pass) (a std function not in the model table is an unknown call, ⊤ on its arguments); struct copies that duplicate an owner (e.g. `var b = a;` for an owner struct, then both used) | Duplicates ownership silently. Plain byte copies are in. |
+| `@memcpy`, `@memset`, `std.mem.copyForwards`, `std.mem.copyBackwards`, or any std function the model table marks element-copying, whose element type may hold a pointer (3.1 pre-pass) (a call to a std function not in the model table is an outside call (3.1): global ⊤ except fresh-local objects and exempt-chain blocks, so `const p = try std.testing.allocator.create(T); std.testing.allocator_instance.deinit(); p.* = 1;` sends `p` to ⊤); struct copies that duplicate an owner (e.g. `var b = a;` for an owner struct; for allocator wrapper state any by-value copy, even if only one copy is used) | Duplicates ownership silently. Plain byte copies are in. |
 | Any allocator not on the in-list of 3.2 (in 0.17.0 that includes `FixedBufferAllocator`, `BufferFirstAllocator`, `BrkAllocator` and `MemoryPool`) | Different free and reuse semantics; out until a model table entry exists for the pinned version. |
 | Files that do not parse, or a project whose `minimum_zig_version` differs from the pinned version | A1. Today a file that does not parse is reported clean (#42); in `--sound` it is `outside`. |
 
