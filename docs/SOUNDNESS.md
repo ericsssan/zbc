@@ -109,16 +109,18 @@ itself through its fields, directly or through other types) counts as
 *may hold a pointer*: the pre-pass never assumes the answer it is
 computing. A generic project type (`fn List(comptime T: type) type`)
 may hold a pointer, except at a use whose arguments are written out at
-that use (`List(u32)`), where the pre-pass reads the returned struct's
-fields with those arguments substituted. Everything else
+that use as literal type expressions (`List(u32)`), where the pre-pass
+reads the returned struct's fields with those arguments substituted. An
+argument that is a type parameter, an alias, or any other comptime
+expression (`List(T)`, `List(Elem)`, `List(if (c) u32 else *u8)`)
+makes that use *may hold a pointer*. Everything else
 may hold a pointer, including error unions (`anyerror!*T`, `E![]u8`),
 tuples and anonymous structs, vectors, types written with `@TypeOf` or
 `@Type`, and every type not declared in the project (std types such as
 `std.ArrayListUnmanaged(u8)`, so `[]std.ArrayListUnmanaged(u8)` may
 hold a pointer) unless its std model table entry says it holds none.
 A project type alias (`const T = U;`) is followed to its target; an
-alias whose target the pre-pass cannot resolve in the project, a name
-brought in by `usingnamespace`, and any name reached through `@import`
+alias whose target the pre-pass cannot resolve in the project and any name reached through `@import`
 of a module outside the project all count as *may hold a pointer*.
 The type of an expression is taken from an explicit annotation, a
 declared parameter, field or return type, or the std model table entry
@@ -149,10 +151,16 @@ I/O that reads or writes a value as raw bytes (`readStruct` /
 the same alias rules as types: `const mem = std.mem; const asB =
 mem.asBytes;`, `const ab = std.mem.asBytes;`, `@import("std").mem.asBytes`
 and a project re-export of any of these all name the banned function.
-A callee alias the pre-pass cannot resolve, or a function-typed
-constant that names a std function not in the model table, makes the
-call unknown (⊤ on its arguments, see below); when such a name could
-be one of the banned functions, the calling function is `outside`. A
+Calls through `@field(std.mem, "asBytes")` (or `@field` on any
+namespace with a comptime-known name that resolves to a banned
+function) name it too; a `@field` call whose namespace or name the
+pre-pass cannot resolve is unresolved. **Every call whose callee the
+pre-pass cannot resolve to a specific declaration makes the calling
+function `outside`**, whatever the callee's name: there is no name
+test, so `const f = unresolved_thing; f(x)` cannot evade the ban by
+renaming. A function-typed constant that resolves to a std function
+not in the model table also makes the caller `outside`. (`usingnamespace`
+no longer exists in the pinned Zig 0.17, so it brings in no names.) A
 project wrapper around `asBytes` (`fn view(x: *Owner) []u8 { return
 std.mem.asBytes(x); }`) does not reopen the hole only because the
 wrapper itself is `outside`, so every object its caller passes to it
@@ -174,23 +182,77 @@ pointer can cross the subset boundary as an integer. Example: outside
 plain `usize`, so `C(addr)` reaches no tracked object, `p` keeps its
 state, and the write would be reported `safe` although it is a
 use-after-free. The same happens when the integer comes from a global
-or is returned by an outside function. The review that found this is
-right; the rule is therefore: **after any call to an outside or
-unknown function, every tracked object that entered the function
-through a parameter, or has escaped (stored anywhere outside the
-function's own locals, returned, or passed to any callee), becomes
-⊤**, in addition to the objects reachable from the call's arguments.
-This is sound because an outside function can only reach an object
-the in-subset function did not hand it if some code other than the
-current function already knows the object's address, and that is
-true only of objects that came in from the caller or have left the
-function: an object the function allocated itself and has kept in
-locals has an address no other code has seen, since the builtins that
-turn a pointer into an integer make the function `outside` (above).
-The integer route is closed without tracking integers at all, so no
-rule has to decide which `usize` values may hold an address. The cost
-is precision: in-subset code that calls an outside function loses
-`safe` verdicts on its parameter objects after that call.
+or is returned by an outside function. The same holds for objects a callee
+returns after publishing them (`fn F(h: *Holder) { const o = make(h);
+c(); o.x = 1; }` where `make` stores `h.item = o` and an outside `c`
+frees `g_holder.item`), and for objects loaded from memory reachable
+from a parameter (`const q = p.child; c(); q.* = 1;`). So the rule is
+inverted: what stays precise must be proved, not what goes to ⊤.
+
+**After any call to an outside or unknown function, every tracked
+object goes to ⊤ except *fresh-local* objects.** An object is
+fresh-local at a call if all of these hold:
+
+- it was allocated by an allocation call (`create`, `alloc`, `dupe`,
+  ...) written in this function's body, not returned by any other
+  callee;
+- up to that call, on any path reaching it, it has never been stored
+  anywhere other than this function's own locals (no store into a
+  parameter-reachable, global, or heap location, including the field
+  of another tracked object);
+- it has never been returned, including through an error union or
+  optional payload;
+- it has never been *passed to any callee* (below), including the
+  outside call itself.
+
+Objects reachable from a parameter, from a global, or from an object
+that is not fresh-local are never fresh-local, so they always go to ⊤
+(the `p.child` case above).
+
+*Passed to a callee* means reachable from any argument of the call:
+the argument is the object's pointer or a derived pointer; or a struct,
+tuple, array, optional or error-union value (by value or by pointer)
+that holds it at any depth, including a struct that holds `&local`
+where that local holds the object; or a `self` receiver that reaches
+it. The escape set is cumulative: an object that has been passed,
+stored or returned at any earlier point on any path to the call has
+escaped, even if the store was later overwritten. The rule applies to
+every call that executes on a path, including calls in `defer` /
+`errdefer` bodies spliced onto each exit edge (4.4), and calls inside
+the bodies of `inline fn` callees, which are analysed as if written at
+the call site.
+
+The argument: an outside function can only reach an object if some
+code other than the current function can obtain its address. For a
+fresh-local object that is impossible: its address came from an
+allocation call this function made, and it has only lived in this
+function's locals, which no callee can read, since every pointer to a
+local that crosses a call makes everything it reaches escaped; it was
+never handed to a callee, stored where other code can load it, or
+returned; and the builtins and std functions that turn a pointer into
+an integer or bytes make the function `outside` (above). Any other
+object (from a parameter, loaded from memory, returned by a callee,
+or published) may be known to other code by address or by integer,
+so it goes to ⊤. The integer route is closed without tracking
+integers, so no rule has to decide which `usize` values may hold an
+address.
+
+Freeing does not always need the object's address: an arena's
+`deinit` or `reset` frees every block allocated through it. So, in
+addition, **after any call to an outside or unknown function, every
+block allocated through an allocator value that came from a
+parameter, a field, or a global goes to ⊤**, even if it is otherwise
+fresh-local. The exception is an allocator obtained from an
+`ArenaAllocator` or `DebugAllocator` this function initialised itself
+in a local, whose state value (and every pointer to it) satisfies the
+fresh-local conditions above; another function cannot reach that arena
+to reset it. Blocks from `page_allocator`, `c_allocator`,
+`smp_allocator` and `testing.allocator` cannot be freed wholesale by
+the std contract and need only the per-object rule.
+
+The cost is precision: in-subset code that calls an outside function
+loses `safe` verdicts on everything except objects it allocated
+itself and kept to itself.
 
 ### 3.2 In the subset
 
@@ -199,7 +261,7 @@ is precision: in-subset code that calls an outside function loses
 | Functions | Non-generic functions: no `comptime` parameters, no `anytype`, return type not computed at comptime. Inferred error sets (`!T`) are in, and so are `@This()` / `Self` return and parameter types inside a non-generic struct, since both name a type the AST fixes. Methods of non-generic structs declared in the project. Recursion and mutual recursion. | Calls *into* std generic types (e.g. `std.ArrayListUnmanaged(u8)`) are in when the std model table covers them (below). |
 | Allocators | Values of type `std.mem.Allocator` from: parameters, struct fields of type `std.mem.Allocator` reachable within depth k (e.g. `self.allocator.free(self.buf)`; the field's declared type is read from the struct declaration), `std.testing.allocator`, `std.heap.page_allocator`, `std.heap.c_allocator`, `std.heap.smp_allocator`, `std.heap.ArenaAllocator.allocator()`, `std.heap.DebugAllocator(..).allocator()`, `std.heap.SafeAllocator.allocator()` (names as in the pinned Zig version, today `0.17.0-dev.607+456b2ec07` from `build.zig.zon`; see A1). Allocator identity tracked per value. | The allocator *implementation* is trusted, not checked (A2). |
 | Allocator API | `create`, `destroy`, `alloc`, `free`, `dupe`, `dupeZ`, `realloc`. M2 stretch: `allocSentinel`, `alignedAlloc`, `resize`, `remap`. | Exact list is the std model table for the pinned Zig version. |
-| Arenas | `ArenaAllocator.init`, `.allocator()`, `.deinit()`, and `free` through an arena. Every arena allocation dies at `deinit`. A `free` through an arena ends that block's lifetime for use-after-free and double-free purposes, because std's `ArenaAllocator.free` gives the most recent allocation back to the arena and the next allocation reuses it (0.17.0: `lib/std/heap/ArenaAllocator.zig:608-630`). For leak purposes a `free` through an arena is not required: the block is released by `deinit`. | `reset` added if M2 time allows; otherwise `outside`. |
+| Arenas | `ArenaAllocator.init`, `.allocator()`, `.deinit()`, and `free` through an arena. Every arena allocation dies at `deinit`. A `free` through an arena ends that block's lifetime for use-after-free and double-free purposes, because std's `ArenaAllocator.free` gives the most recent allocation back to the arena and the next allocation reuses it (0.17.0: `lib/std/heap/ArenaAllocator.zig:608-630`). For leak purposes a `free` through an arena is not required: the block is released by `deinit`. `deinit`/`reset` need no block address, so after an outside or unknown call every block from an arena (or any allocator) that came from a parameter, field or global goes to ⊤; only an arena this function initialised in a local and kept fresh-local is exempt (3.1). | `reset` added if M2 time allows; otherwise `outside`. |
 | Ownership transfer | Returning a tracked object (or a struct holding one); writing it through an out-parameter pointer; storing it in a field of `self` or of a local struct; passing it to a callee whose summary stores it into parameter-reachable memory or frees it. Whether ownership has left the function is decided at each exit from the state at that exit (4.5), not from the fact that a store happened once. | Field contents of objects reachable from parameters are modelled up to a fixed depth k (planned k = 2: `self.a.b`). Deeper chains are `outside`. |
 | Owner structs | Project structs whose fields hold tracked objects, with `deinit`-style methods. Summaries say which fields each method frees. | Same mechanism as today's `may_free_fields`, but computed soundly. |
 | Containers (M2, limited) | `std.ArrayListUnmanaged(T)` / `std.ArrayList(T)` with `T` holding no tracked objects: init, `deinit`, `append`, `appendSlice`, `items`, `toOwnedSlice`. `append*` may reallocate, so a slice from `items` taken before it is stale after it. | Elements that own memory, and hash maps, are `outside` until a later milestone adds models. The element type `T` is read from the type expression written at the declaration (`std.ArrayListUnmanaged(Foo)`) and judged by the pointer-type pre-pass of 3.1; an element type that is not written out is treated as holding tracked objects, so the container is `outside`. |
@@ -580,6 +642,9 @@ block `b`):
   block back when it is the most recent allocation, so the next
   allocation may reuse it; 0.17.0 `lib/std/heap/ArenaAllocator.zig:608-630`),
   calling it is not required, and `deinit` ends all the arena's blocks.
+  A2 trusts that each allocator behaves as the contract says; it does
+  not assume that no other code owns or resets an arena (that case is
+  handled by sending such blocks to ⊤ after outside calls, 3.1).
   Allocator implementations themselves are not checked.
 - **A3 std models.** The std functions zbc models behave as their
   model entries say. A3 is checkable, not a free assumption: a model
