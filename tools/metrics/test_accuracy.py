@@ -52,6 +52,46 @@ class ParseLabels(unittest.TestCase):
         with self.assertRaisesRegex(acc.HarnessError, "both expect and expect-not"):
             labels("a(); // zbc-expect: rule-a // zbc-expect-not: rule-a\n")
 
+    def test_multiline_string_line_is_not_a_label(self):
+        e, n = labels("const s =\n"
+                      "    \\\\ x(); // zbc-expect: rule-a\n"
+                      ";\n"
+                      "a(); // zbc-expect: rule-b\n")
+        self.assertEqual(e, {("rule-b", 4)})
+        self.assertEqual(n, set())
+
+    def test_expect_none_marker_is_not_malformed(self):
+        self.assertEqual(labels("// zbc-expect-none\na();\n"), (set(), set()))
+
+
+class LoadInRepo(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def load(self, data):
+        with open(os.path.join(self.dir, "f.zig"), "wb") as f:
+            f.write(data)
+        return acc.load_in_repo([self.dir], RULES)
+
+    def test_fixture_without_labels_is_an_error(self):
+        with self.assertRaisesRegex(acc.HarnessError, "no `zbc-expect`"):
+            self.load(b"pub fn main() void {}\n")
+
+    def test_expect_none_allows_an_unlabeled_fixture(self):
+        (e,) = self.load(b"// zbc-expect-none\npub fn main() void {}\n")
+        self.assertEqual((e["expect"], e["expect_not"]), (set(), set()))
+
+    def test_labeled_fixture_loads(self):
+        (e,) = self.load(b"a(); // zbc-expect: rule-a\n")
+        self.assertEqual(e["expect"], {("rule-a", 1)})
+
+    def test_non_utf8_is_a_harness_error(self):
+        with self.assertRaisesRegex(acc.HarnessError, "not UTF-8"):
+            self.load(b"a(); // zbc-expect: rule-a \xff\n")
+
 
 def report(**files):
     """files: name -> (expect, expect_not, found) as sets of (rule, line)."""
@@ -196,6 +236,18 @@ class Compare(unittest.TestCase):
                         {("rule-a", 1), ("rule-a", 2), ("rule-b", 7)}))
         self.assertEqual(acc.compare(cur, self.base), ([], []))
 
+    def test_line_shift_is_not_a_lost_tp(self):
+        # A comment added near the top moves every label down two lines.
+        cur = report(x=({("rule-a", 3), ("rule-a", 4), ("rule-a", 5)}, set(),
+                        {("rule-a", 3), ("rule-a", 4)}))
+        self.assertEqual(acc.compare(cur, self.base), ([], []))
+
+    def test_shift_does_not_cross_files_or_rules(self):
+        cur = report(x=({("rule-a", 1), ("rule-a", 3)}, set(), {("rule-a", 1)}),
+                     y=({("rule-a", 9)}, set(), {("rule-a", 9)}))
+        lost, _ = acc.compare(cur, self.base)
+        self.assertEqual(lost, ["rule-a\tx.zig:2"])
+
 
 class CompareBaselines(unittest.TestCase):
     """The CI guard that compares a PR's checked-in baseline with the base
@@ -245,8 +297,21 @@ class CompareBaselines(unittest.TestCase):
                         {("rule-a", 1), ("rule-a", 2), ("rule-a", 3)}))
         self.assertEqual(self.run_guard(new), 0)
 
+    def test_shifted_baseline_passes(self):
+        new = report(x=({("rule-a", 5), ("rule-a", 6)}, set(),
+                        {("rule-a", 5), ("rule-a", 6)}))
+        self.assertEqual(self.run_guard(new), 0)
+
 
 class HarnessErrors(unittest.TestCase):
+    def test_missing_zbc_exits_2(self):
+        import subprocess
+        r = subprocess.run([sys.executable, acc.__file__, "--zbc",
+                            os.path.join(self.dir, "nope"), "--no-baseline"],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("zbc not built", r.stderr)
+
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.src = os.path.join(self.dir, "x.zig")

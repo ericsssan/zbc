@@ -42,7 +42,7 @@
       "license": "MIT",
       "ref": "https://github.com/ghostty-org/ghostty/pull/8249",
       "expect_not": [
-        {"rule": "defer-and-errdefer-free-overlap", "line": 316, "note": "after the fix: grow() is infallible past the allocation, no restoring errdefer"}
+        {"rule": "defer-and-errdefer-free-overlap", "line": 305, "note": "after the fix: grow() is infallible past the allocation; the rule reports on the errdefer, and the only one left is `errdefer comptime unreachable`"}
       ]
     },
     {
