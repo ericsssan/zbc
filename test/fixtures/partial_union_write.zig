@@ -2,12 +2,18 @@
 //
 // The rule reports a `try` exit only when an `errdefer` in the same fn
 // observes the half-written union (ca8aeee / ded75d3 narrowed it that
-// way to cut false positives).  In bun, the Decompressor and Body sites
-// were observed later, by `reset()` and by GC finalize, which needs
-// cross-function tracking (#20).  Sites 1 and 2 below therefore carry
-// the in-fn `errdefer this.deinit()` observer that the Listener.zig
-// site had.  Sites 3 and 4 return normally on the catch path, so the
-// caller keeps using the stale union and no errdefer is needed.
+// way to cut false positives).  Sites 3 and 4 return normally on the
+// catch path, so the caller keeps using the stale union and no
+// errdefer is needed; the rule catches them as written in bun.
+//
+// Sites 1 and 2 appear twice:
+//   - with an in-fn `errdefer this.deinit()` observer (the shape the
+//     Listener.zig site had), which the rule catches, and
+//   - at the end of the file, as they were in bun (no errdefer; the
+//     observer was a later `reset()` / GC finalize in another fn).
+//     The rule misses those today: they carry expect labels and
+//     count as known false negatives until cross-function tracking
+//     (#20) lands.
 
 const std = @import("std");
 
@@ -155,3 +161,32 @@ fn defaultReader() *Reader {
 fn catchValue(this: *Decompressor) void {
     this.* = .{ .zlib = ZlibInit() catch defaultReader() }; // zbc-expect-not: partial-union-write
 }
+
+// ─── Sites 1 and 2 as written in bun (no errdefer in the fn).  The
+//     half-written union is read later by another fn (`reset()` →
+//     `deinit()`, GC finalize).  Known misses: see the header.
+
+const BunDecompressor = union(enum) {
+    none,
+    zlib: *Reader,
+
+    fn init(this: *BunDecompressor) !void {
+        if (this.* == .none) {
+            this.* = .{ .zlib = try ZlibInit() }; // zbc-expect: partial-union-write
+        }
+    }
+};
+
+const BunValue = union(enum) {
+    Empty,
+    Locked: struct { readable: Strong, global: usize },
+
+    fn bodify(this: *BunValue, value: usize, globalThis: usize) !void {
+        this.* = .{ // zbc-expect: partial-union-write
+            .Locked = .{
+                .readable = Strong.init((try ReadableStream.fromJS(value)).?, globalThis),
+                .global = globalThis,
+            },
+        };
+    }
+};

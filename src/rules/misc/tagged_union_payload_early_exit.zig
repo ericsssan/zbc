@@ -128,7 +128,8 @@ fn checkBody(
 /// True iff `name` is declared `var <name>` inside `[first, last]`
 /// (a frame-local, not a container-level global), no `defer` /
 /// `errdefer` in the body mentions it, and its address is never
-/// taken (`&name`).  Then an early exit leaves the half-written
+/// taken (`&name`, or implicitly by a method call `name.m(...)`,
+/// whose `*Self` receiver is `&name`).  Then an early exit leaves the half-written
 /// union in a dead frame slot that nothing reads.
 fn frameLocalUnobservedOnExit(
     tree: *const Ast,
@@ -147,6 +148,14 @@ fn frameLocalUnobservedOnExit(
             },
             .ampersand => {
                 if (tags[t + 1] == .identifier and std.mem.eql(u8, tree.tokenSlice(t + 1), name))
+                    return false;
+            },
+            .identifier => {
+                // `x.method(...)`: a `*Self` receiver takes `&x`
+                // implicitly, so the address may escape.  Treat any
+                // method call on `x` as an escape.
+                if (t + 3 <= last and tags[t + 1] == .period and tags[t + 2] == .identifier and
+                    tags[t + 3] == .l_paren and std.mem.eql(u8, tree.tokenSlice(t), name))
                     return false;
             },
             .keyword_defer, .keyword_errdefer => {
@@ -337,6 +346,30 @@ test "tagged-union-payload-early-exit: container-level var still fires (issue #4
         \\var global: U = .none;
         \\fn setGlobal() !void {
         \\    global = .{ .zlib = try init() };
+        \\}
+        \\fn init() !*u32 { return error.Failed; }
+        \\
+    );
+}
+
+test "tagged-union-payload-early-exit: local var whose address escapes via a *Self method fires" {
+    // `x.self_()` takes `&x` implicitly; `reg.p` keeps it and the
+    // errdefer reads it on the error path.
+    try testing.expectFires(check, R,
+        \\const U = union(enum) {
+        \\    none,
+        \\    zlib: *u32,
+        \\    fn self_(u: *U) *U { return u; }
+        \\};
+        \\const Reg = struct {
+        \\    p: *U = undefined,
+        \\    fn deinit(r: *Reg) void { _ = r.p.*; }
+        \\};
+        \\fn f(reg: *Reg) !void {
+        \\    var x: U = .none;
+        \\    reg.p = x.self_();
+        \\    errdefer reg.deinit();
+        \\    x = .{ .zlib = try init() };
         \\}
         \\fn init() !*u32 { return error.Failed; }
         \\
