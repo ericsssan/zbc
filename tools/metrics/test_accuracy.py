@@ -52,6 +52,46 @@ class ParseLabels(unittest.TestCase):
         with self.assertRaisesRegex(acc.HarnessError, "both expect and expect-not"):
             labels("a(); // zbc-expect: rule-a // zbc-expect-not: rule-a\n")
 
+    def test_multiline_string_line_is_not_a_label(self):
+        e, n = labels("const s =\n"
+                      "    \\\\ x(); // zbc-expect: rule-a\n"
+                      ";\n"
+                      "a(); // zbc-expect: rule-b\n")
+        self.assertEqual(e, {("rule-b", 4)})
+        self.assertEqual(n, set())
+
+    def test_expect_none_marker_is_not_malformed(self):
+        self.assertEqual(labels("// zbc-expect-none\na();\n"), (set(), set()))
+
+
+class LoadInRepo(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def load(self, data):
+        with open(os.path.join(self.dir, "f.zig"), "wb") as f:
+            f.write(data)
+        return acc.load_in_repo([self.dir], RULES)
+
+    def test_fixture_without_labels_is_an_error(self):
+        with self.assertRaisesRegex(acc.HarnessError, "no `zbc-expect`"):
+            self.load(b"pub fn main() void {}\n")
+
+    def test_expect_none_allows_an_unlabeled_fixture(self):
+        (e,) = self.load(b"// zbc-expect-none\npub fn main() void {}\n")
+        self.assertEqual((e["expect"], e["expect_not"]), (set(), set()))
+
+    def test_labeled_fixture_loads(self):
+        (e,) = self.load(b"a(); // zbc-expect: rule-a\n")
+        self.assertEqual(e["expect"], {("rule-a", 1)})
+
+    def test_non_utf8_is_a_harness_error(self):
+        with self.assertRaisesRegex(acc.HarnessError, "not UTF-8"):
+            self.load(b"a(); // zbc-expect: rule-a \xff\n")
+
 
 def report(**files):
     """files: name -> (expect, expect_not, found) as sets of (rule, line)."""
@@ -196,6 +236,36 @@ class Compare(unittest.TestCase):
                         {("rule-a", 1), ("rule-a", 2), ("rule-b", 7)}))
         self.assertEqual(acc.compare(cur, self.base), ([], []))
 
+    def test_line_shift_is_not_a_lost_tp(self):
+        # A comment added near the top moves every label down two lines.
+        cur = report(x=({("rule-a", 3), ("rule-a", 4), ("rule-a", 5)}, set(),
+                        {("rule-a", 3), ("rule-a", 4)}))
+        self.assertEqual(acc.compare(cur, self.base), ([], []))
+
+    def test_shift_does_not_cross_files_or_rules(self):
+        cur = report(x=({("rule-a", 1), ("rule-a", 3)}, set(), {("rule-a", 1)}),
+                     y=({("rule-a", 9)}, set(), {("rule-a", 9)}))
+        lost, _ = acc.compare(cur, self.base)
+        self.assertEqual(lost, ["rule-a\tx.zig:2"])
+
+    def test_new_caught_label_cannot_hide_a_lost_tp(self):
+        # Base: TP at 10, FN at 20.  The PR drops the label at 20, adds a
+        # caught label at 5, and stops catching 10.  The count and the
+        # kind per position are unchanged, but it is no uniform shift, so
+        # matching is by exact line and line 10 reads as lost.
+        base = report(x=({("rule-a", 10), ("rule-a", 20)}, set(), {("rule-a", 10)}))
+        cur = report(x=({("rule-a", 5), ("rule-a", 10)}, set(), {("rule-a", 5)}))
+        lost, _ = acc.compare(cur, base)
+        self.assertEqual(lost, ["rule-a\tx.zig:10"])
+
+    def test_non_uniform_shift_falls_back_to_exact_line(self):
+        # Same count, but the labels moved by different offsets: a TP
+        # that moved on its own reads as lost (conservative).
+        cur = report(x=({("rule-a", 1), ("rule-a", 4), ("rule-a", 9)}, set(),
+                        {("rule-a", 1), ("rule-a", 4)}))
+        lost, _ = acc.compare(cur, self.base)
+        self.assertEqual(lost, ["rule-a\tx.zig:2"])
+
 
 class CompareBaselines(unittest.TestCase):
     """The CI guard that compares a PR's checked-in baseline with the base
@@ -245,8 +315,48 @@ class CompareBaselines(unittest.TestCase):
                         {("rule-a", 1), ("rule-a", 2), ("rule-a", 3)}))
         self.assertEqual(self.run_guard(new), 0)
 
+    def test_shifted_baseline_passes(self):
+        new = report(x=({("rule-a", 5), ("rule-a", 6)}, set(),
+                        {("rule-a", 5), ("rule-a", 6)}))
+        self.assertEqual(self.run_guard(new), 0)
+
 
 class HarnessErrors(unittest.TestCase):
+    def test_missing_zbc_exits_2(self):
+        import subprocess
+        r = subprocess.run([sys.executable, acc.__file__, "--zbc",
+                            os.path.join(self.dir, "nope"), "--no-baseline"],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("zbc not built", r.stderr)
+
+    def test_unreadable_compare_baselines_file_exits_2(self):
+        import subprocess
+        bad = os.path.join(self.dir, "bad.json")
+        with open(bad, "w") as f:
+            f.write("{not json")
+        for old in (bad, os.path.join(self.dir, "missing.json")):
+            r = subprocess.run([sys.executable, acc.__file__, "--compare-baselines",
+                                old, bad], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn("--compare-baselines", r.stderr)
+
+    def test_missing_baseline_exits_2(self):
+        import subprocess
+        with open(self.src, "w") as f:
+            f.write("pub fn main() void {} // zbc-expect: rule-a\n")
+        zbc = self.fake_zbc('[ "$1" = --list-rules ] && { echo rule-a; exit 0; }; '
+                            'echo \'{"runs":[{"results":[]}]}\' >&2; exit 0')
+        zig = os.path.join(self.dir, "zig")
+        with open(zig, "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(zig, 0o755)
+        r = subprocess.run([sys.executable, acc.__file__, "--zbc", zbc, "--zig", zig,
+                            "--baseline", os.path.join(self.dir, "none.json"),
+                            self.src], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("no baseline at", r.stderr)
+
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.src = os.path.join(self.dir, "x.zig")

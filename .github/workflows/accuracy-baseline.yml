@@ -39,13 +39,31 @@ jobs:
         env:
           # A PR is checked out as its merge commit, whose first parent
           # is the base branch tip it was merged onto.  A push compares
-          # with main as it was before the push.
+          # with main as it was before the push.  After a force push that
+          # commit is no longer on a branch: fetch it by SHA and compare
+          # with its merge-base with the pushed tip, so every rewritten
+          # commit is checked (and scanned for the trailer).  Only if it
+          # can't be fetched, fall back to the pushed tip's first parent.
           BEFORE: ${{ github.event.before }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             base=$(git rev-parse HEAD^1)
           else
             base=$BEFORE
+            if [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              git fetch -q --no-tags origin "$base" 2>/dev/null || true
+            fi
+            if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null \
+               && ! git merge-base --is-ancestor "$base" HEAD; then
+              mb=$(git merge-base "$base" HEAD || true)
+              if [ -n "$mb" ]; then
+                echo "::notice::$base is not an ancestor of the pushed tip (force push); comparing with their merge-base $mb."
+                base=$mb
+              fi
+            elif [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              echo "::warning::The pre-push revision $base can't be fetched; comparing with HEAD^ only (just the last commit is checked)."
+              base=$(git rev-parse -q --verify HEAD^ || true)
+            fi
           fi
           f=tools/metrics/accuracy_baseline.json
           if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
@@ -73,11 +91,13 @@ jobs:
               echo "::notice::The PR has the accuracy-baseline-change label, so a recall drop is reported but doesn't fail."
             fi
           else
-            messages=$(git log --format=%B "$BASE_SHA..$GITHUB_SHA")
+            # Only real trailers count, not a matching line in a body.
+            trailers=$(git log --format='%(trailers:key=Accuracy-Baseline-Change,valueonly)' \
+                         "$BASE_SHA..$GITHUB_SHA" | grep -v '^[[:space:]]*$' || true)
             # The PR (if any) this push merged; empty for a direct push.
             labels=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
                        --jq '.[].labels[].name' || true)
-            if grep -q '^Accuracy-Baseline-Change:' <<< "$messages"; then
+            if [ -n "$trailers" ]; then
               allow=--allow-drop
               echo "::notice::A pushed commit has an Accuracy-Baseline-Change trailer, so a recall drop is reported but doesn't fail."
             elif grep -qx accuracy-baseline-change <<< "$labels"; then
