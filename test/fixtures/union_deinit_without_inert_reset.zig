@@ -16,8 +16,10 @@ const Command = union(enum) {
 const Parser = struct {
     command: Command = .{ .none = {} },
 
-    // Bug — fires on `.kitty_color_protocol`.
-    pub fn endBuggy(self: *Parser) void {
+    // Bug — fires on `.kitty_color_protocol`.  The rule only checks
+    // fns that are re-entrant by name (`end` / `reset*` / `clear*`),
+    // as in ghostty's osc.zig `end()`.
+    pub fn end(self: *Parser) void {
         switch (self.command) {
             .kitty_color_protocol => |*v| { // zbc-expect: union-deinit-without-inert-reset
                 v.list.deinit();
@@ -26,8 +28,8 @@ const Parser = struct {
         }
     }
 
-    // Control 1 — with retag.  Should NOT fire.
-    pub fn endFixed(self: *Parser) void {
+    // Control 1 — with retag, in a fn the rule checks.  Should NOT fire.
+    pub fn reset(self: *Parser) void {
         switch (self.command) {
             .kitty_color_protocol => |*v| { // zbc-expect-not: union-deinit-without-inert-reset
                 v.list.deinit();

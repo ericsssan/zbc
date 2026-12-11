@@ -2126,6 +2126,59 @@ test "partial-union-write: no errdefer in same fn — no FP even if other fns ha
     try std.testing.expectEqual(@as(usize, 1), count);
 }
 
+test "partial-union-write: catch-return in a non-error fn fires without errdefer (issue #41)" {
+    // The fn returns normally on the catch path, so the caller sees
+    // success and keeps using `resolve.value` with the stale payload
+    // (oven-sh/bun#29422, JSBundler.zig).  No errdefer is needed.
+    const gpa = std.testing.allocator;
+    var problems = try analyze(gpa,
+        \\const Msg = struct { text: []const u8 };
+        \\fn fromJS(_: usize) !Msg { return error.Failed; }
+        \\const Resolve = struct {
+        \\    value: union(enum) { pending, err: Msg },
+        \\    fn onError(resolve: *Resolve, exception: usize) void {
+        \\        resolve.value = .{
+        \\            .err = fromJS(exception) catch |e| switch (e) {
+        \\                error.Failed => {
+        \\                    return;
+        \\                },
+        \\            },
+        \\        };
+        \\    }
+        \\    fn listen(this: *Resolve, exception: usize) usize {
+        \\        this.value = .{ .err = fromJS(exception) catch return 0 };
+        \\        return 1;
+        \\    }
+        \\};
+        \\
+    );
+    defer freeProblems(gpa, &problems);
+    var count: usize = 0;
+    for (problems.items) |p| {
+        if (std.mem.eql(u8, p.rule_id, "partial-union-write")) count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 2), count);
+}
+
+test "partial-union-write: catch with a fallback value in a non-error fn does not fire (issue #41)" {
+    const gpa = std.testing.allocator;
+    var problems = try analyze(gpa,
+        \\const Msg = struct { text: []const u8 };
+        \\fn fromJS(_: usize) !Msg { return error.Failed; }
+        \\const Resolve = struct {
+        \\    value: union(enum) { pending, err: Msg },
+        \\    fn onError(resolve: *Resolve, exception: usize) void {
+        \\        resolve.value = .{ .err = fromJS(exception) catch .{ .text = "" } };
+        \\    }
+        \\};
+        \\
+    );
+    defer freeProblems(gpa, &problems);
+    for (problems.items) |p| {
+        try std.testing.expect(!std.mem.eql(u8, p.rule_id, "partial-union-write"));
+    }
+}
+
 test "heap-leak: *const T receiver — two-step cleanup pattern — does NOT fire" {
     // A `*const T` deinit can only free fields, not `self`.  The type uses
     // the caller-owned two-step pattern: callers call `deinit(alloc)` to
