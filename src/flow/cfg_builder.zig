@@ -5412,8 +5412,17 @@ const Builder = struct {
         //       `.destroy()` / `.finalize()` / `.dispose()`).
         // Errdefers that touch `<lhs>` but only OTHER fields don't
         // observe the partial state — skip.
+        //
+        // Exception: when the fn does NOT return an error union, the
+        // early exit is a `catch return <value>` / `catch { ...;
+        // return; }` that hands control back to the caller as a
+        // normal return.  The caller gets no error, keeps using the
+        // long-lived LHS, and reads the stale payload (the
+        // JSBundler.zig site of oven-sh/bun#29422).  No errdefer is
+        // needed to observe it, so the gate doesn't apply.
         const lhs_name = self.locals.items[@intFromEnum(lhs_local)].name;
-        if (!self.anyErrdeferObservesField(lhs_name, lhs_field)) return;
+        if (self.fnReturnsErrorUnion() and
+            !self.anyErrdeferObservesField(lhs_name, lhs_field)) return;
         try self.appendStmt(cur, .{
             .kind = .{ .partial_union_write = .{ .tag_name = tag_name } },
             .pos = pos,
@@ -5434,6 +5443,19 @@ const Builder = struct {
     ///   (c) `lhs_field` is null (whole-struct write via `<x>.*`):
     ///       any mention of `<lhs_name>` counts (we can't be
     ///       precise about the field being partial-written).
+    /// True iff the enclosing fn's return type is an error union
+    /// (`!T` or `E!T`).  Unknown (no proto / no return type) counts
+    /// as true, which keeps the errdefer gate in force.
+    fn fnReturnsErrorUnion(self: *const Builder) bool {
+        const proto = self.fn_proto orelse return true;
+        const rt = proto.ast.return_type.unwrap() orelse return true;
+        const tree = self.tree;
+        if (tree.nodeTag(rt) == .error_union) return true;
+        const first = tree.firstToken(rt);
+        if (first > 0 and tree.tokens.items(.tag)[first - 1] == .bang) return true;
+        return false;
+    }
+
     fn anyErrdeferObservesField(
         self: *Builder,
         lhs_name: []const u8,

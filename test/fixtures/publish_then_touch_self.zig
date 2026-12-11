@@ -12,9 +12,15 @@ const TranspilerStore = struct {
     };
 };
 
+// The rule only reports when `this` can be freed on its own: the type
+// has a method that destroys its receiver (bun's job types do).
 const Self = struct {
     vm: usize,
     x: u32,
+
+    pub fn deinit(this: *Self, allocator: std.mem.Allocator) void {
+        allocator.destroy(this);
+    }
 
     // Bug — fires on `this.vm`.
     pub fn dispatchBuggy(this: *Self, store: *TranspilerStore) void {
