@@ -248,6 +248,24 @@ class Compare(unittest.TestCase):
         lost, _ = acc.compare(cur, self.base)
         self.assertEqual(lost, ["rule-a\tx.zig:2"])
 
+    def test_new_caught_label_cannot_hide_a_lost_tp(self):
+        # Base: TP at 10, FN at 20.  The PR drops the label at 20, adds a
+        # caught label at 5, and stops catching 10.  The count and the
+        # kind per position are unchanged, but it is no uniform shift, so
+        # matching is by exact line and line 10 reads as lost.
+        base = report(x=({("rule-a", 10), ("rule-a", 20)}, set(), {("rule-a", 10)}))
+        cur = report(x=({("rule-a", 5), ("rule-a", 10)}, set(), {("rule-a", 5)}))
+        lost, _ = acc.compare(cur, base)
+        self.assertEqual(lost, ["rule-a\tx.zig:10"])
+
+    def test_non_uniform_shift_falls_back_to_exact_line(self):
+        # Same count, but the labels moved by different offsets: a TP
+        # that moved on its own reads as lost (conservative).
+        cur = report(x=({("rule-a", 1), ("rule-a", 4), ("rule-a", 9)}, set(),
+                        {("rule-a", 1), ("rule-a", 4)}))
+        lost, _ = acc.compare(cur, self.base)
+        self.assertEqual(lost, ["rule-a\tx.zig:2"])
+
 
 class CompareBaselines(unittest.TestCase):
     """The CI guard that compares a PR's checked-in baseline with the base
@@ -311,6 +329,33 @@ class HarnessErrors(unittest.TestCase):
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 2, r.stderr)
         self.assertIn("zbc not built", r.stderr)
+
+    def test_unreadable_compare_baselines_file_exits_2(self):
+        import subprocess
+        bad = os.path.join(self.dir, "bad.json")
+        with open(bad, "w") as f:
+            f.write("{not json")
+        for old in (bad, os.path.join(self.dir, "missing.json")):
+            r = subprocess.run([sys.executable, acc.__file__, "--compare-baselines",
+                                old, bad], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn("--compare-baselines", r.stderr)
+
+    def test_missing_baseline_exits_2(self):
+        import subprocess
+        with open(self.src, "w") as f:
+            f.write("pub fn main() void {} // zbc-expect: rule-a\n")
+        zbc = self.fake_zbc('[ "$1" = --list-rules ] && { echo rule-a; exit 0; }; '
+                            'echo \'{"runs":[{"results":[]}]}\' >&2; exit 0')
+        zig = os.path.join(self.dir, "zig")
+        with open(zig, "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(zig, 0o755)
+        r = subprocess.run([sys.executable, acc.__file__, "--zbc", zbc, "--zig", zig,
+                            "--baseline", os.path.join(self.dir, "none.json"),
+                            self.src], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("no baseline at", r.stderr)
 
     def setUp(self):
         self.dir = tempfile.mkdtemp()

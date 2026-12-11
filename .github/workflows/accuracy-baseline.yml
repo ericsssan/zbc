@@ -39,8 +39,11 @@ jobs:
         env:
           # A PR is checked out as its merge commit, whose first parent
           # is the base branch tip it was merged onto.  A push compares
-          # with main as it was before the push; after a force push that
-          # commit is gone, so fall back to the pushed tip's first parent.
+          # with main as it was before the push.  After a force push that
+          # commit is no longer on a branch: fetch it by SHA and compare
+          # with its merge-base with the pushed tip, so every rewritten
+          # commit is checked (and scanned for the trailer).  Only if it
+          # can't be fetched, fall back to the pushed tip's first parent.
           BEFORE: ${{ github.event.before }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
@@ -48,7 +51,17 @@ jobs:
           else
             base=$BEFORE
             if [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-              echo "::warning::The pre-push revision $base is not in history (force push?); comparing with HEAD^ instead."
+              git fetch -q --no-tags origin "$base" 2>/dev/null || true
+            fi
+            if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null \
+               && ! git merge-base --is-ancestor "$base" HEAD; then
+              mb=$(git merge-base "$base" HEAD || true)
+              if [ -n "$mb" ]; then
+                echo "::notice::$base is not an ancestor of the pushed tip (force push); comparing with their merge-base $mb."
+                base=$mb
+              fi
+            elif [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              echo "::warning::The pre-push revision $base can't be fetched; comparing with HEAD^ only (just the last commit is checked)."
               base=$(git rev-parse -q --verify HEAD^ || true)
             fi
           fi
