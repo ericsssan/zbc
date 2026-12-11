@@ -24,13 +24,13 @@ pub fn runBuggy() void {
     var grid_verify = Grid.init();
     var manifest_log_verify = ManifestLog.init(&grid_verify);
     grid_verify.deinit();
-    manifest_log_verify.deinit();
+    manifest_log_verify.deinit(); // zbc-expect: deinit-order-violates-construction-dep
 }
 
 // Control — LIFO order observed.  Should NOT fire.
 pub fn runFixed() void {
     var grid_verify = Grid.init();
     var manifest_log_verify = ManifestLog.init(&grid_verify);
-    manifest_log_verify.deinit();
+    manifest_log_verify.deinit(); // zbc-expect-not: deinit-order-violates-construction-dep
     grid_verify.deinit();
 }

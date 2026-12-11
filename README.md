@@ -86,8 +86,7 @@ per-fn CFG and abstract interpretation:
   `missing-deinit-on-composed-owner`, `owned-field-no-outer-cleanup`,
   `deinit-order-violates-construction-dep`,
   `defer-and-errdefer-free-overlap`, `move-out-without-restore`
-- Concurrency / hardening: `publish-then-touch-self`,
-  `assert-on-untrusted-input`
+- Concurrency: `publish-then-touch-self`
 
 `zbc --explain <rule-id>` prints the rationale, canonical bug, and fix.
 
@@ -97,6 +96,9 @@ If zbc fires on correct code (false positive) or misses a real bug (false
 negative), please [open an issue](https://github.com/ericsssan/zbc/issues)
 with a minimal reproducer.  Both matter — FP reports drive suppression
 improvements, FN reports drive new rules and deeper inference.
+
+Precision and recall are measured per rule on a labeled corpus, and CI
+fails if recall drops; see [`tools/metrics/README.md`](tools/metrics/README.md).
 
 ## Suppressions
 

@@ -21,7 +21,7 @@ const SemanticVersion = struct {
 pub fn detectBuggy() SemanticVersion {
     var buf: [64]u8 = undefined;
     const ver = SemanticVersion.parse(&buf);
-    return ver;
+    return ver; // zbc-expect: borrowed-slice-into-stack-buffer-returned
 }
 
 // Control — strip aliased fields before return.  Should NOT fire
@@ -32,5 +32,5 @@ pub fn detectFixed() SemanticVersion {
     var stripped = ver;
     stripped.pre = null;
     stripped.build = null;
-    return stripped;
+    return stripped; // zbc-expect-not: borrowed-slice-into-stack-buffer-returned
 }

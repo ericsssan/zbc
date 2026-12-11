@@ -32,7 +32,7 @@ const allocator: Allocator = .{};
 
 // Bug — should fire on `query.ref()`.
 pub fn setupBuggy(query: *Query) void {
-    query.ref(); // ← extra ref; MySQLQuery.init will deref once on deinit
+    query.ref(); // ← extra ref; MySQLQuery.init will deref once on deinit // zbc-expect: ref-before-ownership-transfer
     var mysql_query = MySQLQuery.init(query, allocator, 0);
     _ = &mysql_query;
 }
@@ -45,7 +45,7 @@ pub fn setupFixed(query: *Query) void {
 
 // Control 2 — .ref() with paired defer .deref().  Should NOT fire.
 pub fn setupWithExplicitBalance(query: *Query) void {
-    query.ref();
+    query.ref(); // zbc-expect-not: ref-before-ownership-transfer
     defer query.deref();
     var mysql_query = MySQLQuery.init(query, allocator, 0);
     _ = &mysql_query;
@@ -53,6 +53,6 @@ pub fn setupWithExplicitBalance(query: *Query) void {
 
 // Control 3 — .ref() but no init call following.  Should NOT fire.
 pub fn keepRef(query: *Query) void {
-    query.ref();
+    query.ref(); // zbc-expect-not: ref-before-ownership-transfer
     _ = query;
 }

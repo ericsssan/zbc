@@ -1,0 +1,89 @@
+name: Accuracy baseline
+
+# ci.yml checks zbc against the accuracy baseline the change itself
+# checks in, so a change that weakens a rule and re-runs
+# `accuracy.py --update-baseline` would pass it.  This workflow compares
+# that checked-in baseline with the one on the base revision and fails
+# if a true positive or any recall was lost.  An intended drop needs a
+# visible override: the `accuracy-baseline-change` label on the PR, or an
+# `Accuracy-Baseline-Change: <reason>` trailer on a commit pushed
+# straight to main.  See tools/metrics/README.md.
+#
+# It runs on label changes too, so adding or removing the label
+# re-evaluates the check; it needs no Zig, so that's cheap.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  baseline:
+    name: Baseline vs base revision
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The base revision's baseline (and, on push, the pushed
+          # commits' messages) come from history.  The repo is small.
+          fetch-depth: 0
+      - name: Find the base revision's baseline
+        id: base
+        env:
+          # A PR is checked out as its merge commit, whose first parent
+          # is the base branch tip it was merged onto.  A push compares
+          # with main as it was before the push.
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            base=$(git rev-parse HEAD^1)
+          else
+            base=$BEFORE
+          fi
+          f=tools/metrics/accuracy_baseline.json
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "No base revision to compare with; skipping."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          elif ! git show "$base:$f" > "$RUNNER_TEMP/base_baseline.json" 2>/dev/null; then
+            echo "The base revision ($base) has no $f yet; skipping."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Comparing $f with $base."
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "sha=$base" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Compare the checked-in baseline with the base revision's
+        if: steps.base.outputs.found == 'true'
+        env:
+          PR_HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'accuracy-baseline-change') }}
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          allow=
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            if [ "$PR_HAS_LABEL" = true ]; then
+              allow=--allow-drop
+              echo "::notice::The PR has the accuracy-baseline-change label, so a recall drop is reported but doesn't fail."
+            fi
+          else
+            messages=$(git log --format=%B "$BASE_SHA..$GITHUB_SHA")
+            # The PR (if any) this push merged; empty for a direct push.
+            labels=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+                       --jq '.[].labels[].name' || true)
+            if grep -q '^Accuracy-Baseline-Change:' <<< "$messages"; then
+              allow=--allow-drop
+              echo "::notice::A pushed commit has an Accuracy-Baseline-Change trailer, so a recall drop is reported but doesn't fail."
+            elif grep -qx accuracy-baseline-change <<< "$labels"; then
+              allow=--allow-drop
+              echo "::notice::The merged PR has the accuracy-baseline-change label, so a recall drop is reported but doesn't fail."
+            fi
+          fi
+          python3 tools/metrics/accuracy.py --compare-baselines \
+            "$RUNNER_TEMP/base_baseline.json" tools/metrics/accuracy_baseline.json $allow

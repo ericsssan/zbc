@@ -18,13 +18,13 @@ const Allocating = struct {
 
 // Bug — fires on `list` binding.
 pub fn takeBuggy(a: *Allocating, gpa: std.mem.Allocator) ![]u8 {
-    var list = a.toArrayList();
+    var list = a.toArrayList(); // zbc-expect: move-out-without-restore
     return try list.toOwnedSlice(gpa);
 }
 
 // Control — defer restore.  Should NOT fire.
 pub fn takeFixed(a: *Allocating, gpa: std.mem.Allocator) ![]u8 {
-    var list = a.toArrayList();
+    var list = a.toArrayList(); // zbc-expect-not: move-out-without-restore
     defer a.setArrayList(list);
     return try list.toOwnedSlice(gpa);
 }

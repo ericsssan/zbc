@@ -1,0 +1,338 @@
+{
+  "corpus": [
+    "test/fixtures"
+  ],
+  "files": 37,
+  "labels": {
+    "expect": 55,
+    "expect_not": 91
+  },
+  "overall": {
+    "tp": 47,
+    "fp": 2,
+    "fn": 8,
+    "precision": 0.9592,
+    "recall": 0.8545
+  },
+  "rules": {
+    "aliased-heap-dupe": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "arraylist-items-slice": {
+      "tp": 3,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "asymmetric-field-free": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "borrowed-slice-into-out-param": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 1,
+      "precision": null,
+      "recall": 0.0
+    },
+    "borrowed-slice-into-stack-buffer-returned": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "clobbered-by-struct-reset": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "dead-errdefer-in-result-fn": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "defer-and-errdefer-free-overlap": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "deinit-order-violates-construction-dep": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "destroy-after-deinit-in-loop": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "duplicate-errdefer": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "fd-write-after-close": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "free-then-try-realloc": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "free-without-null-then-check": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "hashmap-getptr-rehash": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "memset-undef-after-len-truncation": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "missing-deinit-on-composed-owner": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "missing-errdefer-between-tries": {
+      "tp": 3,
+      "fp": 1,
+      "fn": 0,
+      "precision": 0.75,
+      "recall": 1.0
+    },
+    "missing-errdefer-on-out-param": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "move-out-without-restore": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "overwrite-without-deinit": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "partial-union-write": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 4,
+      "precision": null,
+      "recall": 0.0
+    },
+    "publish-then-touch-self": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 2,
+      "precision": null,
+      "recall": 0.0
+    },
+    "realloc-byte-count": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "ref-before-ownership-transfer": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "reset-skips-pooled-resource-release": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "return-borrowed-payload": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "self-undefined-after-destroy": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "sentinel-strip-free-size-mismatch": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "slice-of-arena-into-heap": {
+      "tp": 3,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "stack-fallback-escape": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "tagged-union-payload-early-exit": {
+      "tp": 0,
+      "fp": 1,
+      "fn": 0,
+      "precision": 0.0,
+      "recall": null
+    },
+    "tagged-union-retag-with-old-payload-read": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "union-deinit-without-inert-reset": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 1,
+      "precision": null,
+      "recall": 0.0
+    },
+    "unreleased-factory-handle": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "unreleased-refs-on-error": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    }
+  },
+  "items": {
+    "tp": [
+      "aliased-heap-dupe\ttest/fixtures/aliased_heap_dupe.zig:15",
+      "arraylist-items-slice\ttest/fixtures/arraylist_items_slice.zig:12",
+      "arraylist-items-slice\ttest/fixtures/arraylist_items_slice.zig:19",
+      "arraylist-items-slice\ttest/fixtures/arraylist_items_slice.zig:26",
+      "asymmetric-field-free\ttest/fixtures/asymmetric_field_free.zig:14",
+      "borrowed-slice-into-stack-buffer-returned\ttest/fixtures/borrowed_slice_into_stack_buffer_returned.zig:24",
+      "clobbered-by-struct-reset\ttest/fixtures/clobbered_by_struct_reset.zig:21",
+      "dead-errdefer-in-result-fn\ttest/fixtures/dead_errdefer_in_result_fn.zig:21",
+      "dead-errdefer-in-result-fn\ttest/fixtures/dead_errdefer_in_result_fn.zig:52",
+      "defer-and-errdefer-free-overlap\ttest/fixtures/defer_and_errdefer_free_overlap.zig:17",
+      "deinit-order-violates-construction-dep\ttest/fixtures/deinit_order_violates_construction_dep.zig:27",
+      "destroy-after-deinit-in-loop\ttest/fixtures/destroy_after_deinit_in_loop.zig:20",
+      "destroy-after-deinit-in-loop\ttest/fixtures/destroy_after_deinit_in_loop.zig:26",
+      "duplicate-errdefer\ttest/fixtures/duplicate_errdefer.zig:25",
+      "fd-write-after-close\ttest/fixtures/fd_write_after_close.zig:13",
+      "fd-write-after-close\ttest/fixtures/fd_write_after_close.zig:21",
+      "free-then-try-realloc\ttest/fixtures/free_then_try_realloc.zig:19",
+      "free-then-try-realloc\ttest/fixtures/free_then_try_realloc_mysql.zig:30",
+      "free-without-null-then-check\ttest/fixtures/free_without_null_then_check.zig:20",
+      "free-without-null-then-check\ttest/fixtures/free_without_null_then_check.zig:25",
+      "hashmap-getptr-rehash\ttest/fixtures/hashmap_getptr_rehash.zig:12",
+      "hashmap-getptr-rehash\ttest/fixtures/hashmap_getptr_rehash.zig:20",
+      "memset-undef-after-len-truncation\ttest/fixtures/memset_undef_after_len_truncation.zig:13",
+      "memset-undef-after-len-truncation\ttest/fixtures/memset_undef_after_len_truncation.zig:19",
+      "missing-deinit-on-composed-owner\ttest/fixtures/missing_deinit_on_composed_owner.zig:20",
+      "missing-errdefer-between-tries\ttest/fixtures/fd_write_after_close.zig:36",
+      "missing-errdefer-between-tries\ttest/fixtures/fd_write_after_close.zig:45",
+      "missing-errdefer-between-tries\ttest/fixtures/missing_errdefer_between_tries.zig:20",
+      "missing-errdefer-on-out-param\ttest/fixtures/missing_errdefer_on_out_param.zig:15",
+      "missing-errdefer-on-out-param\ttest/fixtures/missing_errdefer_on_out_param.zig:16",
+      "move-out-without-restore\ttest/fixtures/move_out_without_restore.zig:21",
+      "overwrite-without-deinit\ttest/fixtures/overwrite_without_deinit.zig:45",
+      "overwrite-without-deinit\ttest/fixtures/overwrite_without_deinit.zig:76",
+      "realloc-byte-count\ttest/fixtures/realloc_byte_count.zig:10",
+      "ref-before-ownership-transfer\ttest/fixtures/ref_before_ownership_transfer.zig:35",
+      "reset-skips-pooled-resource-release\ttest/fixtures/reset_skips_pooled_resource_release.zig:28",
+      "return-borrowed-payload\ttest/fixtures/return_borrowed_payload.zig:17",
+      "self-undefined-after-destroy\ttest/fixtures/self_undefined_after_destroy.zig:15",
+      "self-undefined-after-destroy\ttest/fixtures/self_undefined_after_destroy.zig:28",
+      "sentinel-strip-free-size-mismatch\ttest/fixtures/sentinel_strip_free_size_mismatch.zig:14",
+      "slice-of-arena-into-heap\ttest/fixtures/slice_of_arena_into_heap.zig:20",
+      "slice-of-arena-into-heap\ttest/fixtures/slice_of_arena_into_heap.zig:29",
+      "slice-of-arena-into-heap\ttest/fixtures/slice_of_arena_into_heap.zig:37",
+      "stack-fallback-escape\ttest/fixtures/stack_fallback_escape.zig:26",
+      "tagged-union-retag-with-old-payload-read\ttest/fixtures/tagged_union_retag_with_old_payload_read.zig:20",
+      "unreleased-factory-handle\ttest/fixtures/unreleased_factory_handle.zig:18",
+      "unreleased-refs-on-error\ttest/fixtures/unreleased_refs_on_error.zig:37"
+    ],
+    "fn": [
+      "borrowed-slice-into-out-param\ttest/fixtures/borrowed_slice_into_out_param.zig:24",
+      "partial-union-write\ttest/fixtures/partial_union_write.zig:20",
+      "partial-union-write\ttest/fixtures/partial_union_write.zig:52",
+      "partial-union-write\ttest/fixtures/partial_union_write.zig:75",
+      "partial-union-write\ttest/fixtures/partial_union_write.zig:104",
+      "publish-then-touch-self\ttest/fixtures/publish_then_touch_self.zig:22",
+      "publish-then-touch-self\ttest/fixtures/publish_then_touch_self.zig:36",
+      "union-deinit-without-inert-reset\ttest/fixtures/union_deinit_without_inert_reset.zig:22"
+    ],
+    "fp_known": [
+      "missing-errdefer-between-tries\ttest/fixtures/fd_write_after_close.zig:11",
+      "tagged-union-payload-early-exit\ttest/fixtures/partial_union_write.zig:118"
+    ],
+    "fp_unlabeled": [],
+    "unlabeled": []
+  }
+}

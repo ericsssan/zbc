@@ -18,7 +18,7 @@ const UnresolvedColor = struct {
 pub fn parseColorBuggy(arg: usize) Result(UnresolvedColor) {
     _ = arg;
     var light: UnresolvedColor = .{};
-    errdefer light.deinit();   // dead — never fires
+    errdefer light.deinit();   // dead — never fires // zbc-expect: dead-errdefer-in-result-fn
     return .{ .err = error.Test };
 }
 
@@ -26,7 +26,7 @@ pub fn parseColorBuggy(arg: usize) Result(UnresolvedColor) {
 pub fn parseColorOk(arg: usize) !UnresolvedColor {
     _ = arg;
     var light: UnresolvedColor = .{};
-    errdefer light.deinit();
+    errdefer light.deinit(); // zbc-expect-not: dead-errdefer-in-result-fn
     return error.Test;
 }
 
@@ -41,7 +41,7 @@ pub fn parseColorClean(arg: usize) Result(UnresolvedColor) {
 pub fn parseColorBare(arg: usize) UnresolvedColor {
     _ = arg;
     var light: UnresolvedColor = .{};
-    errdefer light.deinit();
+    errdefer light.deinit(); // zbc-expect-not: dead-errdefer-in-result-fn
     return light;
 }
 
@@ -49,6 +49,6 @@ pub fn parseColorBare(arg: usize) UnresolvedColor {
 pub fn parseColorOptional(arg: usize) ?Result(UnresolvedColor) {
     _ = arg;
     var light: UnresolvedColor = .{};
-    errdefer light.deinit();   // dead
+    errdefer light.deinit();   // dead // zbc-expect: dead-errdefer-in-result-fn
     return null;
 }

@@ -19,7 +19,7 @@ const Parser = struct {
     // Bug — fires on `.kitty_color_protocol`.
     pub fn endBuggy(self: *Parser) void {
         switch (self.command) {
-            .kitty_color_protocol => |*v| {
+            .kitty_color_protocol => |*v| { // zbc-expect: union-deinit-without-inert-reset
                 v.list.deinit();
             },
             else => {},
@@ -29,7 +29,7 @@ const Parser = struct {
     // Control 1 — with retag.  Should NOT fire.
     pub fn endFixed(self: *Parser) void {
         switch (self.command) {
-            .kitty_color_protocol => |*v| {
+            .kitty_color_protocol => |*v| { // zbc-expect-not: union-deinit-without-inert-reset
                 v.list.deinit();
                 self.command = .{ .hyperlink_end = {} };
             },
@@ -40,7 +40,7 @@ const Parser = struct {
     // Control 2 — `deinit` is single-shot, missing retag is fine.
     pub fn deinit(self: *Parser) void {
         switch (self.command) {
-            .kitty_color_protocol => |*v| v.list.deinit(),
+            .kitty_color_protocol => |*v| v.list.deinit(), // zbc-expect-not: union-deinit-without-inert-reset
             else => {},
         }
     }
@@ -49,7 +49,7 @@ const Parser = struct {
     // scan, skips.
     pub fn resetNoCapture(self: *Parser) void {
         switch (self.command) {
-            .kitty_color_protocol => doStuff(),
+            .kitty_color_protocol => doStuff(), // zbc-expect-not: union-deinit-without-inert-reset
             else => {},
         }
     }

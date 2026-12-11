@@ -19,13 +19,13 @@ const Self = struct {
     // Bug — fires on `this.vm`.
     pub fn dispatchBuggy(this: *Self, store: *TranspilerStore) void {
         store.queue.push(this);
-        _ = this.vm;
+        _ = this.vm; // zbc-expect: publish-then-touch-self
     }
 
     // Control — read hoisted into a local BEFORE the publish.
     // Should NOT fire.
     pub fn dispatchFixed(this: *Self, store: *TranspilerStore) void {
-        const vm = this.vm;
+        const vm = this.vm; // zbc-expect-not: publish-then-touch-self
         _ = vm;
         store.queue.push(this);
     }
@@ -33,13 +33,13 @@ const Self = struct {
     // Bug — `enqueueTaskConcurrent`-style method name signal.
     pub fn workBuggy(self: *Self, loop: anytype) void {
         loop.enqueueTaskConcurrent(self);
-        _ = self.x;
+        _ = self.x; // zbc-expect: publish-then-touch-self
     }
 
     // Control — non-concurrent receiver (`list.append`) and no
     // concurrent method name → no fire.
     pub fn collectOk(self: *Self, list: anytype) void {
         list.append(self);
-        _ = self.x;
+        _ = self.x; // zbc-expect-not: publish-then-touch-self
     }
 };

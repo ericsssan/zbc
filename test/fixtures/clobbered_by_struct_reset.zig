@@ -18,7 +18,7 @@ const PathWatcher = struct {
 // Bug — should fire.
 pub fn initBuggy(this: *PathWatcher, path: []const u8) !void {
     const resolved_path = try std.heap.page_allocator.dupeZ(u8, path);
-    this.resolved_path = resolved_path;
+    this.resolved_path = resolved_path; // zbc-expect: clobbered-by-struct-reset
     this.* = PathWatcher{
         .path = path,
         .callback = 0,
@@ -29,7 +29,7 @@ pub fn initBuggy(this: *PathWatcher, path: []const u8) !void {
 // Control 1 — literal carries the field forward.  Should NOT fire.
 pub fn initFixed(this: *PathWatcher, path: []const u8) !void {
     const resolved_path = try std.heap.page_allocator.dupeZ(u8, path);
-    this.resolved_path = resolved_path;
+    this.resolved_path = resolved_path; // zbc-expect-not: clobbered-by-struct-reset
     this.* = PathWatcher{
         .path = path,
         .callback = 0,
@@ -40,7 +40,7 @@ pub fn initFixed(this: *PathWatcher, path: []const u8) !void {
 // Control 2 — prior RHS is a sentinel default (`null`).  Should NOT
 // fire (the reset just preserves the default).
 pub fn initSentinel(this: *PathWatcher, path: []const u8) void {
-    this.resolved_path = null;
+    this.resolved_path = null; // zbc-expect-not: clobbered-by-struct-reset
     this.* = PathWatcher{
         .path = path,
         .callback = 0,
@@ -50,6 +50,6 @@ pub fn initSentinel(this: *PathWatcher, path: []const u8) void {
 // Control 3 — no struct-literal reset, just field assignments.  Should
 // NOT fire.
 pub fn initFieldOnly(this: *PathWatcher, path: []const u8) !void {
-    this.resolved_path = try std.heap.page_allocator.dupeZ(u8, path);
+    this.resolved_path = try std.heap.page_allocator.dupeZ(u8, path); // zbc-expect-not: clobbered-by-struct-reset
     this.path = path;
 }

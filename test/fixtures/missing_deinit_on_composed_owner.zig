@@ -17,7 +17,7 @@ const MemoryAccessor = struct {
 // Bug — fires on field `ma`.  StackIteratorBuggy.deinit doesn't
 // call `it.ma.deinit()`.
 pub const StackIteratorBuggy = struct {
-    ma: MemoryAccessor,
+    ma: MemoryAccessor, // zbc-expect: missing-deinit-on-composed-owner
     fp: usize,
 
     pub fn deinit(it: *StackIteratorBuggy) void {
@@ -27,7 +27,7 @@ pub const StackIteratorBuggy = struct {
 
 // Control — outer deinit calls inner deinit.  Should NOT fire.
 pub const StackIteratorFixed = struct {
-    ma: MemoryAccessor,
+    ma: MemoryAccessor, // zbc-expect-not: missing-deinit-on-composed-owner
     fp: usize,
 
     pub fn deinit(it: *StackIteratorFixed) void {
@@ -41,7 +41,7 @@ const PlainCounter = struct {
 };
 
 pub const HasPlainField = struct {
-    counter: PlainCounter,
+    counter: PlainCounter, // zbc-expect-not: missing-deinit-on-composed-owner
 
     pub fn deinit(self: *HasPlainField) void {
         _ = self;

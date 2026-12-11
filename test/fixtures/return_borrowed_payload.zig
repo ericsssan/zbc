@@ -14,7 +14,7 @@ const Command = union(enum) {
 // asymmetry triggers the rule.
 pub fn extractBuggy(command: Command, alloc: std.mem.Allocator) ![]const u8 {
     return switch (command) {
-        .direct => |v| v,
+        .direct => |v| v, // zbc-expect: return-borrowed-payload
         .shell => |v| try alloc.dupe(u8, v),
     };
 }
@@ -22,7 +22,7 @@ pub fn extractBuggy(command: Command, alloc: std.mem.Allocator) ![]const u8 {
 // Control — both arms clone.  Should NOT fire.
 pub fn extractFixed(command: Command, alloc: std.mem.Allocator) ![]const u8 {
     return switch (command) {
-        .direct => |v| try alloc.dupe(u8, v),
+        .direct => |v| try alloc.dupe(u8, v), // zbc-expect-not: return-borrowed-payload
         .shell => |v| try alloc.dupe(u8, v),
     };
 }
@@ -31,7 +31,7 @@ pub fn extractFixed(command: Command, alloc: std.mem.Allocator) ![]const u8 {
 // asymmetry to fire, so no fire here.
 pub fn extractBoth(command: Command) []const u8 {
     return switch (command) {
-        .direct => |v| v,
+        .direct => |v| v, // zbc-expect-not: return-borrowed-payload
         .shell => |v| v,
     };
 }

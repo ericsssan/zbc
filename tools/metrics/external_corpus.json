@@ -1,0 +1,104 @@
+{
+  "about": "Real-world Zig files at pinned upstream revisions, fetched by `accuracy.py --external` into a cache outside the repo (nothing here is vendored). Each label names the upstream PR that fixed the bug. `expect` = the rule should fire on that line; `expect_not` = it should not (usually the same site after the fix). Unlabeled findings are reported but not scored.",
+  "files": [
+    {
+      "repo": "ghostty-org/ghostty",
+      "rev": "dd06d8a13b39af3239c9674188f27caaa3499c98",
+      "path": "src/termio/shell_integration.zig",
+      "sha256": "3f215597ee72e128d96bf76cc55bd9c3db205cd806ba6606718f6e781cc320b4",
+      "license": "MIT",
+      "ref": "https://github.com/ghostty-org/ghostty/pull/9885",
+      "expect": [
+        {"rule": "stack-fallback-escape", "line": 356, "note": "returns cmd.toOwnedSlice() from a stackFallback builder"}
+      ]
+    },
+    {
+      "repo": "ghostty-org/ghostty",
+      "rev": "c198c6dc69e846fb303df09c7a65b85c4725259d",
+      "path": "src/termio/shell_integration.zig",
+      "sha256": "5e69a5e539c385911b425a2d33929923ee2fae8eba950daec47dd608410a52d9",
+      "license": "MIT",
+      "ref": "https://github.com/ghostty-org/ghostty/pull/9885",
+      "expect_not": [
+        {"rule": "stack-fallback-escape", "line": 360, "note": "after the fix: the slice is duped into the arena before returning"}
+      ]
+    },
+    {
+      "repo": "ghostty-org/ghostty",
+      "rev": "5d19b24776aa2e758643420de0de99860caec41e",
+      "path": "src/font/Atlas.zig",
+      "sha256": "696240aa6afd235dcf9ba006b4ada4488dd75f6f7bd925d929d7a3228e82bfbc",
+      "license": "MIT",
+      "ref": "https://github.com/ghostty-org/ghostty/pull/8249",
+      "expect": [
+        {"rule": "defer-and-errdefer-free-overlap", "line": 297, "note": "grow(): defer frees data_old, errdefer restores it into self.data"}
+      ]
+    },
+    {
+      "repo": "ghostty-org/ghostty",
+      "rev": "11d56235f9e4a227b794a87a503785ef9f3349ed",
+      "path": "src/font/Atlas.zig",
+      "sha256": "dba24f53d8868f6f871967f59ab0fa331096259b9a20d1a2b23234d0cdddff48",
+      "license": "MIT",
+      "ref": "https://github.com/ghostty-org/ghostty/pull/8249",
+      "expect_not": [
+        {"rule": "defer-and-errdefer-free-overlap", "line": 316, "note": "after the fix: grow() is infallible past the allocation, no restoring errdefer"}
+      ]
+    },
+    {
+      "repo": "ghostty-org/ghostty",
+      "rev": "230014a536af1803f21d1ba514f4a85aba8cc279",
+      "path": "src/main_c.zig",
+      "sha256": "6ee3a0f59c6c0f4a6a2b9881972c612788779f5f39c1ba4f58c537659b47b4d3",
+      "license": "MIT",
+      "ref": "https://github.com/ghostty-org/ghostty/pull/8886",
+      "expect": [
+        {"rule": "sentinel-strip-free-size-mismatch", "line": 132, "note": "ghostty_string_free frees ptr[0..len] of a possibly [:0] string"}
+      ]
+    },
+    {
+      "repo": "tigerbeetle/tigerbeetle",
+      "rev": "d6eff0f84b76ea40ef1898778e7594a319c46698",
+      "path": "src/tigerbeetle/main.zig",
+      "sha256": "53d5403194c49e6a8bef9f337444c90c5cb1ce712526c742a5526c8e291a943f",
+      "license": "Apache-2.0",
+      "ref": "https://github.com/tigerbeetle/tigerbeetle/pull/2700",
+      "expect": [
+        {"rule": "duplicate-errdefer", "line": 202, "note": "second IO.init + errdefer command.io.deinit()"}
+      ]
+    },
+    {
+      "repo": "tigerbeetle/tigerbeetle",
+      "rev": "61949eecf3e98eeefec3e7ff6c2a65d0b05a3464",
+      "path": "src/tigerbeetle/main.zig",
+      "sha256": "b012cc14c89e2a4712738e5607f9c263148603f0302afd979b194ff4d39c8e52",
+      "license": "Apache-2.0",
+      "ref": "https://github.com/tigerbeetle/tigerbeetle/pull/2700",
+      "expect_not": [
+        {"rule": "duplicate-errdefer", "line": 186, "note": "after the fix: a single registration"}
+      ]
+    },
+    {
+      "repo": "tigerbeetle/tigerbeetle",
+      "rev": "b771d8b57c22f630e9ca2dd81059bbab7ec99e94",
+      "path": "src/lsm/manifest_log_fuzz.zig",
+      "sha256": "f7a2c0059da5c1dcdde80dad49f835d4848a5df503b30c87c99ec6a7b5653180",
+      "license": "Apache-2.0",
+      "ref": "https://github.com/tigerbeetle/tigerbeetle/pull/3732",
+      "expect": [
+        {"rule": "deinit-order-violates-construction-dep", "line": 517, "note": "env.manifest_log_verify.deinit() after env.grid_verify.deinit(); the rule only tracks locals today"}
+      ]
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "dba1bf935390ddb0184a4dc72245454de6c06fd2",
+      "path": "lib/std/zig/system.zig",
+      "sha256": "8fd0099fe2239d421a50884d1d1be988f98db503a366c78169743062f7586205",
+      "license": "MIT",
+      "ref": "https://github.com/ziglang/zig/pull/25713",
+      "expect": [
+        {"rule": "borrowed-slice-into-stack-buffer-returned", "line": 224, "note": "SemanticVersion parsed from stack uts.release stored into the returned Target; the rule only checks direct returns today"}
+      ]
+    }
+  ]
+}
