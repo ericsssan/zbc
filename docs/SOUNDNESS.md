@@ -101,9 +101,16 @@ row needs to know whether a value may hold heap pointers, it uses a
 **pointer-type pre-pass** that is also syntactic. The rule is
 inverted: a type *may hold a pointer* unless the pre-pass proves it
 holds none. A type is proved pointer-free only if it is a primitive
-integer, float, `bool`, enum or `void`; an array of pointer-free
-elements; or a project struct/union whose declared field types (read
-from the declarations in the AST) are all pointer-free. Everything else
+integer, float, `bool`, enum or `void`; an array or optional of a
+pointer-free type; or a non-generic project struct/union whose declared
+field types (read from the declarations in the AST) are all
+pointer-free. A cycle in the type graph (a project type that reaches
+itself through its fields, directly or through other types) counts as
+*may hold a pointer*: the pre-pass never assumes the answer it is
+computing. A generic project type (`fn List(comptime T: type) type`)
+may hold a pointer, except at a use whose arguments are written out at
+that use (`List(u32)`), where the pre-pass reads the returned struct's
+fields with those arguments substituted. Everything else
 may hold a pointer, including error unions (`anyerror!*T`, `E![]u8`),
 tuples and anonymous structs, vectors, types written with `@TypeOf` or
 `@Type`, and every type not declared in the project (std types such as
@@ -134,7 +141,22 @@ example `@memcpy(&buf, std.mem.asBytes(&owner))` followed by
 `toBytes`, `sliceAsBytes`, `bytesAsSlice`, `bytesAsValue` or
 `bytesToValue` makes the function `outside`, and the std model table
 must mark any other std function with the same effect as
-provenance-breaking, which also makes its caller `outside`.
+provenance-breaking, which also makes its caller `outside`. Examples
+the table must mark, so the list above is not read as closed: struct
+I/O that reads or writes a value as raw bytes (`readStruct` /
+`writeStruct`-style reader and writer methods) and the byte view
+`std.hash.autoHash` takes of its key. Callee names are resolved with
+the same alias rules as types: `const mem = std.mem; const asB =
+mem.asBytes;`, `const ab = std.mem.asBytes;`, `@import("std").mem.asBytes`
+and a project re-export of any of these all name the banned function.
+A callee alias the pre-pass cannot resolve, or a function-typed
+constant that names a std function not in the model table, makes the
+call unknown (⊤ on its arguments, see below); when such a name could
+be one of the banned functions, the calling function is `outside`. A
+project wrapper around `asBytes` (`fn view(x: *Owner) []u8 { return
+std.mem.asBytes(x); }`) does not reopen the hole only because the
+wrapper itself is `outside`, so every object its caller passes to it
+goes to ⊤.
 
 Calls are handled at the call site, not by membership. A function in
 the subset may call a function that is `outside`. The call is then
@@ -143,6 +165,32 @@ every tracked object reachable from its arguments becomes "anything may
 have happened" (⊤). Any later use or free of such an object can only be
 `undecided`, never `safe`. So an outside callee makes its callers lose
 precision; it never makes them unsound.
+
+"Reachable from its arguments" is not enough on its own, because a
+pointer can cross the subset boundary as an integer. Example: outside
+`X` calls in-subset `B(p, @intFromPtr(p))`; `B` calls outside
+`C(addr)` and then writes `p.* = 1`; `C` runs
+`alloc.destroy(@as(*T, @ptrFromInt(addr)))`. Inside `B`, `addr` is a
+plain `usize`, so `C(addr)` reaches no tracked object, `p` keeps its
+state, and the write would be reported `safe` although it is a
+use-after-free. The same happens when the integer comes from a global
+or is returned by an outside function. The review that found this is
+right; the rule is therefore: **after any call to an outside or
+unknown function, every tracked object that entered the function
+through a parameter, or has escaped (stored anywhere outside the
+function's own locals, returned, or passed to any callee), becomes
+⊤**, in addition to the objects reachable from the call's arguments.
+This is sound because an outside function can only reach an object
+the in-subset function did not hand it if some code other than the
+current function already knows the object's address, and that is
+true only of objects that came in from the caller or have left the
+function: an object the function allocated itself and has kept in
+locals has an address no other code has seen, since the builtins that
+turn a pointer into an integer make the function `outside` (above).
+The integer route is closed without tracking integers at all, so no
+rule has to decide which `usize` values may hold an address. The cost
+is precision: in-subset code that calls an outside function loses
+`safe` verdicts on its parameter objects after that call.
 
 ### 3.2 In the subset
 
@@ -172,13 +220,13 @@ the rest.
 | --- | --- |
 | Generic function bodies (`comptime T: type`, `anytype`, `inline` params), `inline for` / `inline while`, `inline else` prongs, comptime-computed types and control flow beyond target checks | The analysis works on source without Sema ([4.2](#42-which-ir)): it cannot know what each instantiation does. |
 | `async`/`await`, `std.Io` async/concurrent APIs, `std.Thread.spawn` or atomics on any operand whose type may hold a pointer (3.1 pre-pass), any value whose type may hold a pointer passed to a thread entry point | Assumption A5 is single-threaded access to tracked memory. |
-| Any `@ptrCast`, `@alignCast`, `@ptrFromInt`, `@intFromPtr`, `@fieldParentPtr`, `@constCast`, `@volatileCast`, `@addrSpaceCast`, or `@bitCast` to or from a type that may hold a pointer (3.1 pre-pass), anywhere in the function (no exception for untracked memory, see 3.1); calls to `std.mem.asBytes`, `toBytes`, `sliceAsBytes`, `bytesAsSlice`, `bytesAsValue`, `bytesToValue` or any std function the model table marks provenance-breaking; `[*]` pointer arithmetic; extern/packed/untagged unions containing pointers | Breaks provenance: the analysis can no longer tell which object a pointer refers to. |
+| Any `@ptrCast`, `@alignCast`, `@ptrFromInt`, `@intFromPtr`, `@fieldParentPtr`, `@constCast`, `@volatileCast`, `@addrSpaceCast`, or `@bitCast` to or from a type that may hold a pointer (3.1 pre-pass), anywhere in the function (no exception for untracked memory, see 3.1); calls to `std.mem.asBytes`, `toBytes`, `sliceAsBytes`, `bytesAsSlice`, `bytesAsValue`, `bytesToValue` or any std function the model table marks provenance-breaking; `[*]` pointer arithmetic; extern/packed/untagged unions with a field type that may hold a pointer (3.1 pre-pass) | Breaks provenance: the analysis can no longer tell which object a pointer refers to. |
 | `extern` functions, `@cImport`, `export`/`callconv(.c)` functions called from outside Zig, inline `asm`, raw syscalls (`mmap`, `munmap`) on tracked memory | No body to analyse and no Zig-level contract. A call to one with a tracked object as argument also forces ⊤ on that object. |
 | Function pointers and user vtables (indirect calls), except the `std.mem.Allocator` vtable, which A2 trusts | Target unknown without a points-to analysis over code. |
 | User-defined `std.mem.Allocator` implementations (the implementation code) | Trusted by A2 when used; their own bodies are not checked. |
 | Tracked objects stored in globals, `threadlocal`s, or in heap objects beyond the field-depth bound k | The abstract state is per-call; globals would need whole-program state. |
 | Tracked objects inside containers other than the modelled ones, or as container elements | Needs per-container models with element ownership. |
-| `@memcpy` / `@memset` / `std.mem.copyForwards` whose element type may hold a pointer (3.1 pre-pass); struct copies that duplicate an owner (e.g. `var b = a;` for an owner struct, then both used) | Duplicates ownership silently. Plain byte copies are in. |
+| `@memcpy`, `@memset`, `std.mem.copyForwards`, `std.mem.copyBackwards`, or any std function the model table marks element-copying, whose element type may hold a pointer (3.1 pre-pass) (a std function not in the model table is an unknown call, ⊤ on its arguments); struct copies that duplicate an owner (e.g. `var b = a;` for an owner struct, then both used) | Duplicates ownership silently. Plain byte copies are in. |
 | Any allocator not on the in-list of 3.2 (in 0.17.0 that includes `FixedBufferAllocator`, `BufferFirstAllocator`, `BrkAllocator` and `MemoryPool`) | Different free and reuse semantics; out until a model table entry exists for the pinned version. |
 | Files that do not parse, or a project whose `minimum_zig_version` differs from the pinned version | A1. Today a file that does not parse is reported clean (#42); in `--sound` it is `outside`. |
 
@@ -627,7 +675,9 @@ Inputs come from the witness:
   the scratch copy the generator rewrites every reference to that
   allocator reachable from the test (in the function under test and in
   everything it calls) to the guard allocator. If any one of those
-  references is not a plain expression it can replace, nothing is
+  references is not a plain expression it can replace (a reference
+  inside std or any other non-project code counts as not replaceable),
+  nothing is
   rewritten and the finding is `undecided` with the reason "allocator
   not injectable".
 - Every injectable allocator parameter gets the guard allocator,
