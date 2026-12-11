@@ -374,6 +374,9 @@ const Oracle = struct {
     query: Query,
     target: []const u8,
     use_token: Ast.TokenIndex,
+    /// The analyzed function body (used to scan for address-taken / deferred
+    /// writes of a local before trusting an `assert` fact about it).
+    body_node: ?Ast.Node.Index = null,
     /// For `min_len_container`: the threshold N — is `target.len >= N`?
     min_n: u64 = 0,
     /// Optional type engine, used only to confirm a comparison operand is an
@@ -473,6 +476,7 @@ fn run(
         .query = query,
         .target = target,
         .use_token = use_token,
+        .body_node = body_node,
         .min_n = min_n,
         .cache = cache,
     };
@@ -760,6 +764,8 @@ fn analyzeCompoundOther(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutO
 /// `assert(cond)` / `std.debug.assert(cond)` (also reached through a
 /// `const assert = std.debug.assert` alias, which is spelled `assert`).
 /// Returns the condition node, or null for any other call.
+/// A bare `assert` counts only when the file binds it to `std.debug.assert` /
+/// `debug.assert` and declares no local `fn assert` (which might not panic).
 fn assertCondition(tree: *const Ast, node: Ast.Node.Index) ?Ast.Node.Index {
     var buf: [1]Ast.Node.Index = undefined;
     const call = tree.fullCall(&buf, node) orelse return null;
@@ -768,6 +774,7 @@ fn assertCondition(tree: *const Ast, node: Ast.Node.Index) ?Ast.Node.Index {
     switch (tree.nodeTag(callee)) {
         .identifier => {
             if (!std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(callee)), "assert")) return null;
+            if (!fileBindsDebugAssert(tree)) return null;
         },
         .field_access => {
             // `std.debug.assert` or `debug.assert`.
@@ -791,8 +798,86 @@ fn analyzeAssert(o: *Oracle, cond: Ast.Node.Index, st: *State) error{OutOfMemory
     if (o.tokenInNode(cond)) return try analyzeNode(o, cond, st);
     var refine: Refinement = .{};
     collectRefinement(o, cond, &refine);
+    // An assert fact about a local is only trusted while nothing can write the
+    // local behind the oracle's back: drop it when the name is address-taken
+    // (`&n`, a later `p.* = 0` / `zero(&n)`) or mentioned inside a `defer`.
+    if (refine.then_scalar) |n| if (nameEscapesInBody(o, n)) {
+        refine.then_scalar = null;
+    };
+    if (refine.then_container) |n| if (nameEscapesInBody(o, n)) {
+        refine.then_container = null;
+    };
     try applyRefine(o, st, refine.then_scalar, refine.then_scalar_min, refine.then_container, refine.then_container_min);
     return .{};
+}
+
+/// Does the file bind `assert` to `std.debug.assert` / `debug.assert`
+/// (`const assert = std.debug.assert;`) with no local `fn assert`?
+pub fn fileBindsDebugAssert(tree: *const Ast) bool {
+    const n: u32 = @intCast(tree.tokens.len);
+    var bound = false;
+    var i: u32 = 0;
+    while (i + 2 < n) : (i += 1) {
+        const tag = tree.tokenTag(i);
+        if (tag == .keyword_fn and tree.tokenTag(i + 1) == .identifier and
+            std.mem.eql(u8, tree.tokenSlice(i + 1), "assert")) return false;
+        if (tag != .identifier or !std.mem.eql(u8, tree.tokenSlice(i), "assert")) continue;
+        if (tree.tokenTag(i + 1) != .equal) continue;
+        var j = i + 2;
+        if (j + 2 < n and tree.tokenTag(j) == .identifier and std.mem.eql(u8, tree.tokenSlice(j), "std") and
+            tree.tokenTag(j + 1) == .period) j += 2;
+        if (j + 3 < n and tree.tokenTag(j) == .identifier and std.mem.eql(u8, tree.tokenSlice(j), "debug") and
+            tree.tokenTag(j + 1) == .period and tree.tokenTag(j + 2) == .identifier and
+            std.mem.eql(u8, tree.tokenSlice(j + 2), "assert") and tree.tokenTag(j + 3) == .semicolon) bound = true;
+    }
+    return bound;
+}
+
+/// Is the root of `name` (`n` for `n`, `self` for `self.items`) address-taken
+/// (`&root`) or mentioned inside a `defer`/`errdefer` anywhere in the body?
+/// Conservative: no body known → treat as escaping.
+fn nameEscapesInBody(o: *Oracle, name: []const u8) bool {
+    const tree = o.tree;
+    const body = o.body_node orelse return true;
+    const root = if (std.mem.indexOfScalar(u8, name, '.')) |d| name[0..d] else name;
+    const first = tree.firstToken(body);
+    const last = tree.lastToken(body);
+    var i = first;
+    var defer_depth_end: ?Ast.TokenIndex = null;
+    while (i <= last) : (i += 1) {
+        const tag = tree.tokenTag(i);
+        if (defer_depth_end) |e| if (i > e) {
+            defer_depth_end = null;
+        };
+        if (tag == .keyword_defer or tag == .keyword_errdefer) {
+            defer_depth_end = deferEnd(tree, i, last);
+            continue;
+        }
+        if (tag != .identifier or !std.mem.eql(u8, tree.tokenSlice(i), root)) continue;
+        if (defer_depth_end != null) return true;
+        if (i > first and tree.tokenTag(i - 1) == .ampersand) return true;
+    }
+    return false;
+}
+
+/// Last token of the statement introduced by the `defer` keyword at `kw`:
+/// a braced block's matching `}`, or the first top-level `;`.
+fn deferEnd(tree: *const Ast, kw: Ast.TokenIndex, last: Ast.TokenIndex) Ast.TokenIndex {
+    var depth: u32 = 0;
+    var i = kw + 1;
+    while (i <= last) : (i += 1) {
+        switch (tree.tokenTag(i)) {
+            .l_brace, .l_paren, .l_bracket => depth += 1,
+            .r_brace, .r_paren, .r_bracket => {
+                if (depth == 0) return i;
+                depth -= 1;
+                if (depth == 0 and tree.tokenTag(i) == .r_brace and tree.tokenTag(kw + 1) == .l_brace) return i;
+            },
+            .semicolon => if (depth == 0) return i,
+            else => {},
+        }
+    }
+    return last;
 }
 
 fn analyzeIf(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!Flow {

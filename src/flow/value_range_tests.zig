@@ -794,6 +794,7 @@ test "assert: assert(i >= 1) then i -= 1 is UNPROVEN" {
 
 test "assert: assert(i != 0) proves i nonzero" {
     try std.testing.expect(try proveAt(
+        \\const assert = std.debug.assert;
         \\fn f(i: usize, buf: []const u8) u8 {
         \\    assert(i != 0);
         \\    return buf[i - 1];
@@ -832,6 +833,84 @@ test "assert: i *= k after the assert drops the fact" {
         \\    var i = i_in;
         \\    assert(i > 0);
         \\    i *= k;
+        \\    return buf[i - 1];
+        \\}
+        \\
+    , "i", "buf"));
+}
+
+test "assert: address taken after the assert drops the fact (zero(&n))" {
+    try std.testing.expect(!try proveAt(
+        \\const assert = std.debug.assert;
+        \\fn f(n_in: usize, buf: []const u8) u8 {
+        \\    var n = n_in;
+        \\    assert(n >= 1);
+        \\    zero(&n);
+        \\    return buf[n - 1];
+        \\}
+        \\
+    , "n", "buf"));
+}
+
+test "assert: pointer taken before the assert drops the fact (p.* = 0)" {
+    try std.testing.expect(!try proveAt(
+        \\const assert = std.debug.assert;
+        \\fn f(n_in: usize, buf: []const u8) u8 {
+        \\    var n = n_in;
+        \\    const p = &n;
+        \\    assert(n >= 1);
+        \\    p.* = 0;
+        \\    return buf[n - 1];
+        \\}
+        \\
+    , "n", "buf"));
+}
+
+test "assert: a defer that assigns the local drops the fact" {
+    try std.testing.expect(!try proveAt(
+        \\const assert = std.debug.assert;
+        \\fn f(n_in: usize, buf: []const u8) u8 {
+        \\    var n = n_in;
+        \\    assert(n >= 1);
+        \\    {
+        \\        defer n = 0;
+        \\    }
+        \\    return buf[n - 1];
+        \\}
+        \\
+    , "n", "buf"));
+}
+
+test "assert: a local fn assert is not a guard" {
+    try std.testing.expect(!try proveAt(
+        \\fn f(i: usize, buf: []const u8) u8 {
+        \\    assert(i != 0);
+        \\    return buf[i - 1];
+        \\}
+        \\fn assert(ok: bool) void {
+        \\    _ = ok;
+        \\}
+        \\
+    , "i", "buf"));
+}
+
+test "assert: assert bound to a non-std soft assert is not a guard" {
+    try std.testing.expect(!try proveAt(
+        \\const assert = @import("mylog.zig").softAssert;
+        \\fn f(i: usize, buf: []const u8) u8 {
+        \\    assert(i != 0);
+        \\    return buf[i - 1];
+        \\}
+        \\
+    , "i", "buf"));
+}
+
+test "assert: debug.assert alias is a guard" {
+    try std.testing.expect(try proveAt(
+        \\const debug = @import("std").debug;
+        \\const assert = debug.assert;
+        \\fn f(i: usize, buf: []const u8) u8 {
+        \\    assert(i != 0);
         \\    return buf[i - 1];
         \\}
         \\
