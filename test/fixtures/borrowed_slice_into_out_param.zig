@@ -21,7 +21,7 @@ const Utf8Buf = struct {
 pub fn parseBuggy(query_string: *ZigString) !void {
     var specifier_utf8 = Utf8Buf{};
     defer specifier_utf8.deinit();
-    query_string.* = ZigString.init(specifier_utf8);
+    query_string.* = ZigString.init(specifier_utf8); // zbc-expect: borrowed-slice-into-out-param
 }
 
 // Control — same defer, but the out-param value is cloned with
@@ -35,5 +35,5 @@ pub fn parseBuggy(query_string: *ZigString) !void {
 
 // Control — no defer, no fire.
 pub fn parseSafe(out: *ZigString, src: []const u8) !void {
-    out.* = ZigString.init(src);
+    out.* = ZigString.init(src); // zbc-expect-not: borrowed-slice-into-out-param
 }

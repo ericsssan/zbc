@@ -22,13 +22,13 @@ const Command = struct {
         // …other init steps that fit between the duplicates…
 
         command.io = try IO.init(128, 0); // copy-paste leftover
-        errdefer command.io.deinit(); // duplicate registration
+        errdefer command.io.deinit(); // duplicate registration // zbc-expect: duplicate-errdefer
     }
 
     // Control 1 — single registration is OK.
     pub fn initFixed(command: *Command) !void {
         command.io = try IO.init(128, 0);
-        errdefer command.io.deinit();
+        errdefer command.io.deinit(); // zbc-expect-not: duplicate-errdefer
         // …other init steps…
     }
 };
@@ -42,7 +42,7 @@ const Multi = struct {
         this.a = try IO.init(0, 0);
         errdefer this.a.deinit();
         this.b = try IO.init(0, 0);
-        errdefer this.b.deinit();
+        errdefer this.b.deinit(); // zbc-expect-not: duplicate-errdefer
     }
 };
 
@@ -52,7 +52,7 @@ pub fn freeArgsControl(allocator: std.mem.Allocator) !void {
     const a = try allocator.alloc(u8, 10);
     errdefer allocator.free(a);
     const b = try allocator.alloc(u8, 20);
-    errdefer allocator.free(b);
+    errdefer allocator.free(b); // zbc-expect-not: duplicate-errdefer
     _ = a;
     _ = b;
 }

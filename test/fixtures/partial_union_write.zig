@@ -17,7 +17,7 @@ const Decompressor = union(enum) {
             // BUG: tag is written first; if the try fails, this.* is
             // left as .{ .zlib = <garbage> } and a later deinit
             // dereferences the wild pointer.
-            this.* = .{ .zlib = try ZlibInit() };
+            this.* = .{ .zlib = try ZlibInit() }; // zbc-expect: partial-union-write
         }
     }
 };
@@ -49,7 +49,7 @@ const Value = union(enum) {
     fn bodify(this: *Value, value: usize, globalThis: usize) !void {
         // BUG: same as site 1 but the try is nested inside an inner
         // struct literal.  Token-scan still catches it.
-        this.* = .{
+        this.* = .{ // zbc-expect: partial-union-write
             .Locked = .{
                 .readable = Strong.init((try ReadableStream.fromJS(value)).?, globalThis),
                 .global = globalThis,
@@ -72,7 +72,7 @@ const Listener = struct {
     fn listen(this: *Listener) usize {
         // BUG: this.listener gets tag .namedPipe with stale payload
         // if listenPipe errors.
-        this.listener = .{
+        this.listener = .{ // zbc-expect: partial-union-write
             .namedPipe = listenPipe() catch return 0,
         };
         return 1;
@@ -101,7 +101,7 @@ const Resolve = struct {
 
     fn onError(resolve: *Resolve, exception: usize) void {
         // BUG: tag is .err with garbage Msg bytes on the JSError arm.
-        resolve.value = .{
+        resolve.value = .{ // zbc-expect: partial-union-write
             .err = Msg.fromJS(exception) catch |err| switch (err) {
                 error.Failed => {
                     return;
@@ -115,14 +115,14 @@ const Resolve = struct {
 
 fn localVar() !void {
     var x: Decompressor = .none;
-    x = .{ .zlib = try ZlibInit() };
+    x = .{ .zlib = try ZlibInit() }; // zbc-expect-not: partial-union-write, tagged-union-payload-early-exit
     _ = x;
 }
 
 // ─── Control 2: payload is plain, no try/catch-return.  Not dangerous.
 
 fn plainPayload(this: *Decompressor, r: *Reader) void {
-    this.* = .{ .zlib = r };
+    this.* = .{ .zlib = r }; // zbc-expect-not: partial-union-write
 }
 
 // ─── Control 3: catch with value, no return / unreachable.
@@ -133,5 +133,5 @@ fn defaultReader() *Reader {
 }
 
 fn catchValue(this: *Decompressor) void {
-    this.* = .{ .zlib = ZlibInit() catch defaultReader() };
+    this.* = .{ .zlib = ZlibInit() catch defaultReader() }; // zbc-expect-not: partial-union-write
 }

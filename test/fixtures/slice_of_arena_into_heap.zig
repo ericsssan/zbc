@@ -17,7 +17,7 @@ const Parser = struct {
         defer arena.deinit();
         const arena_alloc = arena.allocator();
         const tokens = try arena_alloc.alloc([]const u8, input.len);
-        try self.token_cache.appendSlice(self.gpa, tokens);
+        try self.token_cache.appendSlice(self.gpa, tokens); // zbc-expect: slice-of-arena-into-heap
     }
 
     // Bug — `dupe` through arena handle, stored into heap container.
@@ -26,7 +26,7 @@ const Parser = struct {
         defer arena.deinit();
         const a = arena.allocator();
         const dup = try a.dupe(u8, input);
-        try self.token_cache.append(self.gpa, dup);
+        try self.token_cache.append(self.gpa, dup); // zbc-expect: slice-of-arena-into-heap
     }
 
     // Bug — inline `arena.allocator()` form.
@@ -34,7 +34,7 @@ const Parser = struct {
         var arena = std.heap.ArenaAllocator.init(self.gpa);
         defer arena.deinit();
         const tokens = try arena.allocator().alloc([]const u8, input.len);
-        try self.token_cache.appendSlice(self.gpa, tokens);
+        try self.token_cache.appendSlice(self.gpa, tokens); // zbc-expect: slice-of-arena-into-heap
     }
 
     // Control — destination uses the SAME arena allocator.  Should
@@ -46,12 +46,12 @@ const Parser = struct {
         const arena_alloc = arena.allocator();
         const tokens = try arena_alloc.alloc([]const u8, input.len);
         var local_cache = std.ArrayList([]const u8).empty;
-        try local_cache.appendSlice(arena_alloc, tokens);
+        try local_cache.appendSlice(arena_alloc, tokens); // zbc-expect-not: slice-of-arena-into-heap
     }
 
     // Control — no arena in the fn.  Should NOT fire.
     pub fn okNoArena(self: *Parser, input: []const u8) !void {
         const tokens = try self.gpa.alloc([]const u8, input.len);
-        try self.token_cache.appendSlice(self.gpa, tokens);
+        try self.token_cache.appendSlice(self.gpa, tokens); // zbc-expect-not: slice-of-arena-into-heap
     }
 };

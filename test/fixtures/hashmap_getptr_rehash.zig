@@ -9,7 +9,7 @@ const std = @import("std");
 pub fn buggy(map: *std.AutoHashMap(u32, u32)) !void {
     const p = map.getPtr(1) orelse return;
     try map.put(2, 20);
-    p.* = 99;
+    p.* = 99; // zbc-expect: hashmap-getptr-rehash
 }
 
 // Bug — getOrPut variant; field access through the GetOrPutResult
@@ -17,13 +17,13 @@ pub fn buggy(map: *std.AutoHashMap(u32, u32)) !void {
 pub fn buggyGop(map: *std.AutoHashMap(u32, u32)) !void {
     const gop = try map.getOrPut(1);
     try map.put(2, 20);
-    gop.value_ptr.* = 99;
+    gop.value_ptr.* = 99; // zbc-expect: hashmap-getptr-rehash
 }
 
 // Control 1 — use happens BEFORE the mutating call.  Should NOT fire.
 pub fn okBeforePut(map: *std.AutoHashMap(u32, u32)) !void {
     const p = map.getPtr(1) orelse return;
-    p.* = 99;
+    p.* = 99; // zbc-expect-not: hashmap-getptr-rehash
     try map.put(2, 20);
 }
 
@@ -34,7 +34,7 @@ pub fn okDifferentMap(
 ) !void {
     const p = a.getPtr(1) orelse return;
     try b.put(2, 20);
-    p.* = 99;
+    p.* = 99; // zbc-expect-not: hashmap-getptr-rehash
 }
 
 // Control 3 — non-mutating `.get` between borrow and use.  Should NOT
@@ -43,5 +43,5 @@ pub fn okDifferentMap(
 pub fn okGetBetween(map: *std.AutoHashMap(u32, u32)) !void {
     const p = map.getPtr(1) orelse return;
     _ = map.get(2);
-    p.* = 99;
+    p.* = 99; // zbc-expect-not: hashmap-getptr-rehash
 }

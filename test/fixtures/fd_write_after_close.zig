@@ -8,9 +8,9 @@ const std = @import("std");
 
 // Bug — should fire on `file.writeAll("hi")`.
 pub fn buggy(dir: std.fs.Dir) !void {
-    const file = try dir.createFile("x", .{});
+    const file = try dir.createFile("x", .{}); // zbc-expect-not: missing-errdefer-between-tries
     file.close();
-    try file.writeAll("hi");
+    try file.writeAll("hi"); // zbc-expect: fd-write-after-close
 }
 
 // Bug — `openFile` variant; field access (`file.handle`) is also
@@ -18,7 +18,7 @@ pub fn buggy(dir: std.fs.Dir) !void {
 pub fn buggyFieldAccess(dir: std.fs.Dir) !void {
     const file = try dir.openFile("x", .{});
     file.close();
-    const h = file.handle;
+    const h = file.handle; // zbc-expect: fd-write-after-close
     _ = h;
 }
 
@@ -27,13 +27,13 @@ pub fn buggyFieldAccess(dir: std.fs.Dir) !void {
 pub fn okDeferred(dir: std.fs.Dir) !void {
     const file = try dir.createFile("x", .{});
     defer file.close();
-    try file.writeAll("hi");
+    try file.writeAll("hi"); // zbc-expect-not: fd-write-after-close
 }
 
 // Control 2 — explicit close as the LAST use in scope.  Should NOT
 // fire.
 pub fn okExplicitLast(dir: std.fs.Dir) !void {
-    const file = try dir.createFile("x", .{});
+    const file = try dir.createFile("x", .{}); // zbc-expect: missing-errdefer-between-tries
     try file.writeAll("hi");
     file.close();
 }
@@ -42,10 +42,10 @@ pub fn okExplicitLast(dir: std.fs.Dir) !void {
 // subsequent use is on the success path of the preceding op.
 // Should NOT fire.
 pub fn okConditional(dir: std.fs.Dir) !void {
-    const file = try dir.createFile("x", .{});
+    const file = try dir.createFile("x", .{}); // zbc-expect: missing-errdefer-between-tries
     file.writeAll("a") catch {
         file.close();
         return;
     };
-    try file.writeAll("b");
+    try file.writeAll("b"); // zbc-expect-not: fd-write-after-close
 }
