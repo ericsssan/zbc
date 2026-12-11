@@ -191,7 +191,7 @@ frees `g_holder.item`), and for objects loaded from memory reachable
 from a parameter (`const q = p.child; c(); q.* = 1;`). So the rule is
 inverted: what stays precise must be proved, not what goes to ⊤.
 
-**After any call to an outside or unknown function, every tracked
+**After any call to an outside function, every tracked
 object goes to ⊤ except *fresh-local* objects.** An object is
 fresh-local at a call if all of these hold:
 
@@ -201,11 +201,16 @@ fresh-local at a call if all of these hold:
 - up to that call, on any path reaching it, it has never been stored
   anywhere other than this function's own locals (no store into a
   parameter-reachable, global, or heap location, including the field
-  of another tracked object), and no pointer to a local that holds it
-  at any depth (`&loc` where `loc` holds the object, or holds a struct
-  that does) has been stored anywhere other than this function's
-  locals: `var loc = o; p.ptr = &loc; c(); o.* = 1;` leaves `o`
-  escaped;
+  of another tracked object), and no pointer into a local whose
+  storage reaches the object through any chain of locals has been
+  stored anywhere other than this function's locals. "Pointer into a
+  local" means `&loc`, `&loc.f`, `loc[a..b]`, and any of these inside
+  an optional or error union; "reaches through a chain of locals"
+  uses the same containers as *passed to a callee* below (structs,
+  tuples, arrays, slices of local arrays, optionals, error unions, and
+  multi-level pointers such as `&&loc` or `&ptr_to_loc`). So
+  `var loc = o; p.ptr = &loc; c(); o.* = 1;` leaves `o` escaped, and
+  so does `var arr = [_]*T{o}; p.s = arr[0..];`;
 - it has never been returned, including through an error union or
   optional payload;
 - it has never been *passed to any callee* (below), inside or
@@ -227,12 +232,16 @@ stored or returned at any earlier point on any path to the call has
 escaped, even if the store was later overwritten. It is a
 may-analysis: at a join, and at a loop head over its back-edge, an
 object is escaped if it is escaped on any incoming edge. Escape
-belongs to the allocation site's abstract object, and for a site in a
-loop the summary object (4.3) collects every older iteration, so in
-`while (...) { if (i > 0) inside_keep(prev); const p = alloc.create(T);
-prev = p; c(); p.* = 1; }` the iteration-1 block is passed in
-iteration 2, the site is escaped, and from iteration 2 on `p` is not
-fresh-local at `c()` (the write is not `safe`). The rule applies to
+is a flag per allocation site, carried by both its most-recent and
+its summary object (4.3), so passing or storing either one escapes
+the site. Passing or storing a pointer escapes every allocation site
+in its points-to set: `const q = if (cond) a else b; keep(q);`
+escapes the sites of both `a` and `b`. In `while (...) { if (i > 0)
+inside_keep(prev); const p = alloc.create(T); prev = p; c(); p.* = 1; }`
+the loop-back edge carries the escaped flag of the site into the
+loop head, and since the fixpoint gives one state for every iteration,
+`p` is not fresh-local at `c()` in any iteration (the write is not
+`safe`). The rule applies to
 every call that executes on a path, including calls in `defer` /
 `errdefer` bodies spliced onto each exit edge (4.4), and calls inside
 the bodies of `inline fn` callees, which are analysed as if written at
@@ -256,15 +265,25 @@ address.
 Freeing does not always need the object's address: an arena's
 `deinit` or `reset` frees every block allocated through it, and an
 allocator wrapping another may pass such a reset through. So, in
-addition, **after any call to an outside or unknown function, every
+addition, **after any call to an outside function, every
 block goes to ⊤, even if it is otherwise fresh-local, unless the whole
 allocator chain it was allocated through is exempt.** Exempt is
 defined recursively:
 
-- `std.heap.page_allocator`, `std.heap.c_allocator`,
-  `std.heap.smp_allocator` and `std.testing.allocator`, named
-  directly, are exempt: by the std contract they cannot free blocks
-  wholesale;
+- `std.heap.c_allocator` and `std.heap.smp_allocator`, named
+  directly, are exempt: they have no user-reachable state that can
+  free blocks wholesale or list live blocks. `std.heap.page_allocator`
+  is exempt only when the root module declares no
+  `os.heap.page_allocator` override (0.17.0 `lib/std/heap.zig:339-342`
+  lets the root swap in its own allocator); on wasm it is
+  `WasmAllocator`, which is still stateless to user code;
+- `std.testing.allocator` is **not** exempt: its state,
+  `std.testing.allocator_instance` (0.17.0 `lib/std/testing.zig:20`),
+  is a `pub var` `SafeAllocator`, so any code can read its bookkeeping
+  to find live blocks and free them, call `deinit` on it (freeing
+  every live block), or reassign or save and restore it. It is treated
+  like a global allocator. Tests lose precision only across outside
+  calls;
 - the `.allocator()` of an `ArenaAllocator`, `DebugAllocator` or
   `SafeAllocator` this function initialised itself in a local is
   exempt if its state value (and every pointer to it) satisfies the
@@ -277,7 +296,15 @@ defined recursively:
   parameter allocator), are not.
 
 No other function can reach the state of an exempt wrapper, so none
-can reset it or read the addresses it records.
+can reset it or read the addresses it records. The fresh-local test
+on a wrapper applies to its state value: a copy (`var b = arena;
+b.allocator()`) is a second state that aliases the same blocks, so
+the copy is an owner duplicate (3.3, struct copies that duplicate an
+owner) and the function is `outside`. Calls to the `Allocator`
+methods in the std model table (`create`, `alloc`, `free`, ...) do
+not escape the wrapper's state; every other call does: passing
+`arena.allocator()` to any callee, in the subset or not, escapes the
+arena, so its chain is no longer exempt.
 
 The cost is precision: in-subset code that calls an outside function
 loses `safe` verdicts on everything except objects it allocated
@@ -288,9 +315,9 @@ itself and kept to itself.
 | Area | In | Notes |
 | --- | --- | --- |
 | Functions | Non-generic functions: no `comptime` parameters, no `anytype`, return type not computed at comptime. Inferred error sets (`!T`) are in, and so are `@This()` / `Self` return and parameter types inside a non-generic struct, since both name a type the AST fixes. Methods of non-generic structs declared in the project. Recursion and mutual recursion. | Calls *into* std generic types (e.g. `std.ArrayListUnmanaged(u8)`) are in when the std model table covers them (below). |
-| Allocators | Values of type `std.mem.Allocator` from: parameters, struct fields of type `std.mem.Allocator` reachable within depth k (e.g. `self.allocator.free(self.buf)`; the field's declared type is read from the struct declaration), `std.testing.allocator`, `std.heap.page_allocator`, `std.heap.c_allocator`, `std.heap.smp_allocator`, `std.heap.ArenaAllocator.allocator()`, `std.heap.DebugAllocator(..).allocator()`, `std.heap.SafeAllocator.allocator()` (names as in the pinned Zig version, today `0.17.0-dev.607+456b2ec07` from `build.zig.zon`; see A1). Allocator identity tracked per value. Only the allocator chains 3.1 calls exempt keep their blocks across outside calls; allocators from parameters, fields or globals, allocators returned by a callee, and local arenas or wrappers over any of these are in but not exempt. | The allocator *implementation* is trusted, not checked (A2). |
+| Allocators | Values of type `std.mem.Allocator` from: parameters, struct fields of type `std.mem.Allocator` reachable within depth k (e.g. `self.allocator.free(self.buf)`; the field's declared type is read from the struct declaration), `std.testing.allocator` (not exempt, see 3.1), `std.heap.page_allocator` (exempt only without a root `os.heap.page_allocator` override), `std.heap.c_allocator`, `std.heap.smp_allocator`, `std.heap.ArenaAllocator.allocator()`, `std.heap.DebugAllocator(..).allocator()`, `std.heap.SafeAllocator.allocator()` (names as in the pinned Zig version, today `0.17.0-dev.607+456b2ec07` from `build.zig.zon`; see A1). Allocator identity tracked per value. Only the allocator chains 3.1 calls exempt keep their blocks across outside calls; allocators from parameters, fields or globals (including `std.testing.allocator`), allocators returned by a callee, and local arenas or wrappers over any of these are in but not exempt. | The allocator *implementation* is trusted, not checked (A2). |
 | Allocator API | `create`, `destroy`, `alloc`, `free`, `dupe`, `dupeZ`, `realloc`. M2 stretch: `allocSentinel`, `alignedAlloc`, `resize`, `remap`. | Exact list is the std model table for the pinned Zig version. |
-| Arenas | `ArenaAllocator.init`, `.allocator()`, `.deinit()`, and `free` through an arena. Every arena allocation dies at `deinit`. A `free` through an arena ends that block's lifetime for use-after-free and double-free purposes, because std's `ArenaAllocator.free` gives the most recent allocation back to the arena and the next allocation reuses it (0.17.0: `lib/std/heap/ArenaAllocator.zig:608-630`). For leak purposes a `free` through an arena is not required: the block is released by `deinit`. `deinit`/`reset` need no block address, so after an outside or unknown call every block goes to ⊤ unless its whole allocator chain is exempt (3.1): an arena is exempt only if this function initialised it in a local, kept it fresh-local, and its backing allocator is exempt (page, c, smp, testing, or recursively another such local arena, `DebugAllocator` or `SafeAllocator`); an arena over a parameter, field, global or callee-returned allocator is not. | `reset` added if M2 time allows; otherwise `outside`. |
+| Arenas | `ArenaAllocator.init`, `.allocator()`, `.deinit()`, and `free` through an arena. Every arena allocation dies at `deinit`. A `free` through an arena ends that block's lifetime for use-after-free and double-free purposes, because std's `ArenaAllocator.free` gives the most recent allocation back to the arena and the next allocation reuses it (0.17.0: `lib/std/heap/ArenaAllocator.zig:608-630`). For leak purposes a `free` through an arena is not required: the block is released by `deinit`. `deinit`/`reset` need no block address, so after an outside call every block goes to ⊤ unless its whole allocator chain is exempt (3.1): an arena is exempt only if this function initialised it in a local, kept it fresh-local, and its backing allocator is exempt (page without a root override, c, smp, or recursively another such local arena, `DebugAllocator` or `SafeAllocator`); an arena over a parameter, field, global or callee-returned allocator is not. | `reset` added if M2 time allows; otherwise `outside`. |
 | Ownership transfer | Returning a tracked object (or a struct holding one); writing it through an out-parameter pointer; storing it in a field of `self` or of a local struct; passing it to a callee whose summary stores it into parameter-reachable memory or frees it. Whether ownership has left the function is decided at each exit from the state at that exit (4.5), not from the fact that a store happened once. | Field contents of objects reachable from parameters are modelled up to a fixed depth k (planned k = 2: `self.a.b`). Deeper chains are `outside`. |
 | Owner structs | Project structs whose fields hold tracked objects, with `deinit`-style methods. Summaries say which fields each method frees. | Same mechanism as today's `may_free_fields`, but computed soundly. |
 | Containers (M2, limited) | `std.ArrayListUnmanaged(T)` / `std.ArrayList(T)` with `T` holding no tracked objects: init, `deinit`, `append`, `appendSlice`, `items`, `toOwnedSlice`. `append*` may reallocate, so a slice from `items` taken before it is stale after it. | Elements that own memory, and hash maps, are `outside` until a later milestone adds models. The element type `T` is read from the type expression written at the declaration (`std.ArrayListUnmanaged(Foo)`) and judged by the pointer-type pre-pass of 3.1; an element type that is not written out is treated as holding tracked objects, so the container is `outside`. |
@@ -467,7 +494,7 @@ Per program point, per function:
   enough to rule a leak out.
 - **⊤ (unknown)**: an object an unknown call may have touched. It may
   be live, freed, or reallocated, and a pointer into it may have been
-  stored anywhere reachable from the call's arguments.
+  stored anywhere.
 
 Checks at each statement:
 
@@ -683,9 +710,14 @@ block `b`):
   hand out, so other code holding such an allocator may obtain them.
   3.1 does not need that assumption: blocks of any non-exempt chain go
   to ⊤ after outside calls, and an exempt chain is either a std
-  allocator named directly (whose recorded addresses no user code can
-  read through the contract) or a wrapper whose state never left this
-  function. Nor does A2 assume that no other code owns or resets an
+  allocator named directly that keeps no user-readable record of its
+  blocks (`c_allocator`, `smp_allocator`, `page_allocator` without a
+  root override; not `std.testing.allocator`, whose
+  `allocator_instance` is a `pub var` any code can read, `deinit`, or
+  replace) or a wrapper whose state never left this function.
+  Obtaining a block's address by guessing it or deriving it by pointer
+  arithmetic from another address is excluded by A4 (no forged
+  pointers), not by A2. Nor does A2 assume that no other code owns or resets an
   arena (that case is
   handled by sending such blocks to ⊤ after outside calls, 3.1).
   Allocator implementations themselves are not checked.
@@ -697,7 +729,9 @@ block `b`):
   or illegal behaviour outside the stated bug classes: no
   out-of-bounds access, no data race, no reaching `unreachable`, no
   integer overflow in `ReleaseFast`, no corruption of tracked memory
-  through untracked pointers. (In safe build modes many of these panic,
+  through untracked pointers, and no forged pointers: no code obtains
+  a pointer to a tracked block by guessing its address or deriving it
+  by arithmetic from a pointer to other memory. (In safe build modes many of these panic,
   which ends the execution and is consistent with the claim.)
 - **A5 Single-threaded tracked memory.** No other thread accesses a
   tracked object. Code that shares one is `outside` (3.3), but code
