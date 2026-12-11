@@ -2,17 +2,17 @@
   "corpus": [
     "test/fixtures"
   ],
-  "files": 37,
+  "files": 38,
   "labels": {
-    "expect": 57,
-    "expect_not": 91
+    "expect": 63,
+    "expect_not": 97
   },
   "overall": {
-    "tp": 55,
+    "tp": 61,
     "fp": 0,
     "fn": 2,
     "precision": 1.0,
-    "recall": 0.9649
+    "recall": 0.9683
   },
   "rules": {
     "aliased-heap-dupe": {
@@ -115,6 +115,13 @@
     },
     "hashmap-getptr-rehash": {
       "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "index-minus-one-without-zero-guard": {
+      "tp": 6,
       "fp": 0,
       "fn": 0,
       "precision": 1.0,
@@ -293,6 +300,12 @@
       "free-without-null-then-check\ttest/fixtures/free_without_null_then_check.zig:25",
       "hashmap-getptr-rehash\ttest/fixtures/hashmap_getptr_rehash.zig:12",
       "hashmap-getptr-rehash\ttest/fixtures/hashmap_getptr_rehash.zig:20",
+      "index-minus-one-without-zero-guard\ttest/fixtures/index_minus_one_without_zero_guard.zig:73",
+      "index-minus-one-without-zero-guard\ttest/fixtures/index_minus_one_without_zero_guard.zig:79",
+      "index-minus-one-without-zero-guard\ttest/fixtures/index_minus_one_without_zero_guard.zig:84",
+      "index-minus-one-without-zero-guard\ttest/fixtures/index_minus_one_without_zero_guard.zig:95",
+      "index-minus-one-without-zero-guard\ttest/fixtures/index_minus_one_without_zero_guard.zig:104",
+      "index-minus-one-without-zero-guard\ttest/fixtures/index_minus_one_without_zero_guard.zig:112",
       "memset-undef-after-len-truncation\ttest/fixtures/memset_undef_after_len_truncation.zig:13",
       "memset-undef-after-len-truncation\ttest/fixtures/memset_undef_after_len_truncation.zig:19",
       "missing-deinit-on-composed-owner\ttest/fixtures/missing_deinit_on_composed_owner.zig:20",

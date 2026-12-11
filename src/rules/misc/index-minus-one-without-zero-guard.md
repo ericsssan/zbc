@@ -33,6 +33,19 @@ if (pi == 0 or npa_str[pi - 1] != '/') { ... }
 if (self.current > 0) return self.items[self.current - 1];
 ```
 
+A guard that dominates the subscript also counts, as long as the
+variable is not reassigned in between (a constant decrement is
+tracked, so a large enough bound survives it):
+
+```zig
+std.debug.assert(sp >= 2); // or assert(sp > 0) / assert(sp != 0)
+sp -= 1;                   // sp >= 1 still holds
+stack[sp - 1] += stack[sp];
+
+if (n == 0) return;        // also unreachable / continue / break
+_ = buf[n - 1];
+```
+
 ## Real-world instances
 
 - oven-sh/bun#24561 — `src/install/hosted_git_info.zig`:
