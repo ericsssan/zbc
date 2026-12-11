@@ -95,6 +95,27 @@ first construct that is not gives the function the verdict `outside`,
 with the construct, its location and the reason. The checker never
 guesses: a construct it does not recognise is out.
 
+Some rows of 3.3 talk about "tracked" memory or pointers. Membership
+never depends on which values the flow analysis later tracks. Where a
+row needs to know whether a value may hold heap pointers, it uses a
+**pointer-type pre-pass** that is also syntactic: a type *may hold a
+pointer* if it is a pointer, slice, optional of either, `std.mem.Allocator`,
+or a project struct/union/array whose declared field or element types
+(read from the declarations in the AST, following project type aliases
+and imports) may hold a pointer. The type of an expression is taken
+from an explicit annotation, a declared parameter, field or return
+type, or the std model table entry of the call that produced it.
+When the pre-pass cannot name a type this way (an inferred local with
+no annotation whose initializer is not a modelled call, a type from a
+module zbc does not read), the type counts as *may hold a pointer*.
+So every rule below that says "tracked" means "may hold a pointer by
+the pre-pass", and errs towards `outside`.
+
+The pointer-provenance builtins are stricter still: any `@ptrCast`,
+`@alignCast`, `@ptrFromInt`, `@intFromPtr`, `@fieldParentPtr` or
+`@bitCast` to or from a pointer type anywhere in a function makes it
+`outside`, whatever memory it touches.
+
 Calls are handled at the call site, not by membership. A function in
 the subset may call a function that is `outside`. The call is then
 treated as unknown ([4.6](#46-inter-procedural-calls-and-summaries)):
@@ -107,13 +128,13 @@ precision; it never makes them unsound.
 
 | Area | In | Notes |
 | --- | --- | --- |
-| Functions | Non-generic functions: no `comptime` parameters, no `anytype`, return type not computed at comptime. Methods of non-generic structs declared in the project. Recursion and mutual recursion. | Calls *into* std generic types (e.g. `std.ArrayListUnmanaged(u8)`) are in when the std model table covers them (below). |
-| Allocators | Values of type `std.mem.Allocator` from: parameters, `std.testing.allocator`, `std.heap.page_allocator`, `std.heap.c_allocator`, `std.heap.smp_allocator`, `std.heap.ArenaAllocator.allocator()`, `std.heap.DebugAllocator(..).allocator()`, `std.heap.SafeAllocator.allocator()` (names as in the pinned Zig version; checked against 0.17.0). Allocator identity tracked per value. | The allocator *implementation* is trusted, not checked (A2). |
+| Functions | Non-generic functions: no `comptime` parameters, no `anytype`, return type not computed at comptime. Inferred error sets (`!T`) are in, and so are `@This()` / `Self` return and parameter types inside a non-generic struct, since both name a type the AST fixes. Methods of non-generic structs declared in the project. Recursion and mutual recursion. | Calls *into* std generic types (e.g. `std.ArrayListUnmanaged(u8)`) are in when the std model table covers them (below). |
+| Allocators | Values of type `std.mem.Allocator` from: parameters, struct fields of type `std.mem.Allocator` reachable within depth k (e.g. `self.allocator.free(self.buf)`; the field's declared type is read from the struct declaration), `std.testing.allocator`, `std.heap.page_allocator`, `std.heap.c_allocator`, `std.heap.smp_allocator`, `std.heap.ArenaAllocator.allocator()`, `std.heap.DebugAllocator(..).allocator()`, `std.heap.SafeAllocator.allocator()` (names as in the pinned Zig version, today `0.17.0-dev.607+456b2ec07` from `build.zig.zon`; see A1). Allocator identity tracked per value. | The allocator *implementation* is trusted, not checked (A2). |
 | Allocator API | `create`, `destroy`, `alloc`, `free`, `dupe`, `dupeZ`, `realloc`. M2 stretch: `allocSentinel`, `alignedAlloc`, `resize`, `remap`. | Exact list is the std model table for the pinned Zig version. |
 | Arenas | `ArenaAllocator.init`, `.allocator()`, `.deinit()`, and `free` through an arena. Every arena allocation dies at `deinit`. A `free` through an arena ends that block's lifetime for use-after-free and double-free purposes, because std's `ArenaAllocator.free` gives the most recent allocation back to the arena and the next allocation reuses it (0.17.0: `lib/std/heap/ArenaAllocator.zig:608-630`). For leak purposes a `free` through an arena is not required: the block is released by `deinit`. | `reset` added if M2 time allows; otherwise `outside`. |
 | Ownership transfer | Returning a tracked object (or a struct holding one); writing it through an out-parameter pointer; storing it in a field of `self` or of a local struct; passing it to a callee whose summary stores it into parameter-reachable memory or frees it. Whether ownership has left the function is decided at each exit from the state at that exit (4.5), not from the fact that a store happened once. | Field contents of objects reachable from parameters are modelled up to a fixed depth k (planned k = 2: `self.a.b`). Deeper chains are `outside`. |
 | Owner structs | Project structs whose fields hold tracked objects, with `deinit`-style methods. Summaries say which fields each method frees. | Same mechanism as today's `may_free_fields`, but computed soundly. |
-| Containers (M2, limited) | `std.ArrayListUnmanaged(T)` / `std.ArrayList(T)` with `T` holding no tracked objects: init, `deinit`, `append`, `appendSlice`, `items`, `toOwnedSlice`. `append*` may reallocate, so a slice from `items` taken before it is stale after it. | Elements that own memory, and hash maps, are `outside` until a later milestone adds models. |
+| Containers (M2, limited) | `std.ArrayListUnmanaged(T)` / `std.ArrayList(T)` with `T` holding no tracked objects: init, `deinit`, `append`, `appendSlice`, `items`, `toOwnedSlice`. `append*` may reallocate, so a slice from `items` taken before it is stale after it. | Elements that own memory, and hash maps, are `outside` until a later milestone adds models. The element type `T` is read from the type expression written at the declaration (`std.ArrayListUnmanaged(Foo)`) and judged by the pointer-type pre-pass of 3.1; an element type that is not written out is treated as holding tracked objects, so the container is `outside`. |
 | Control flow | `if`/`else`, `switch` (no `inline` prongs), `while`, `for`, labeled blocks, `break`, `continue`, `return`, `try`, `catch`, `orelse`, `unreachable`, `@panic`, calls to `noreturn` functions. | `unreachable` is taken as unreachable (A4). |
 | Errors | Error unions and error sets; `try`, `catch`, `catch \|e\|`, `if (x) \|v\| ... else \|e\|`, `return error.X`, returning an error union from a call. | Any callee that can return an error is assumed to be able to return it on any call (no reasoning about *which* inputs fail). |
 | Cleanup | `defer`, `errdefer`, `errdefer \|err\|`, nested scopes. | M3 makes these exact on every exit; M2 handles them where today's CFG already does. |
@@ -130,14 +151,14 @@ the rest.
 | Construct | Why it is out |
 | --- | --- |
 | Generic function bodies (`comptime T: type`, `anytype`, `inline` params), `inline for` / `inline while`, `inline else` prongs, comptime-computed types and control flow beyond target checks | The analysis works on source without Sema ([4.2](#42-which-ir)): it cannot know what each instantiation does. |
-| `async`/`await`, `std.Io` async/concurrent APIs, `std.Thread.spawn` or atomics on anything holding a tracked object, tracked objects shared with another thread | Assumption A5 is single-threaded access to tracked memory. |
-| `@ptrCast`, `@ptrFromInt`, `@intFromPtr` used to rebuild a pointer, `@bitCast` of pointers, `@fieldParentPtr`, `@alignCast` on tracked memory, `[*]` pointer arithmetic, extern/packed/untagged unions containing pointers | Breaks provenance: the analysis can no longer tell which object a pointer refers to. |
+| `async`/`await`, `std.Io` async/concurrent APIs, `std.Thread.spawn` or atomics on any operand whose type may hold a pointer (3.1 pre-pass), any value whose type may hold a pointer passed to a thread entry point | Assumption A5 is single-threaded access to tracked memory. |
+| Any `@ptrCast`, `@alignCast`, `@ptrFromInt`, `@intFromPtr`, `@fieldParentPtr`, or `@bitCast` to or from a pointer type, anywhere in the function (no exception for untracked memory, see 3.1); `[*]` pointer arithmetic; extern/packed/untagged unions containing pointers | Breaks provenance: the analysis can no longer tell which object a pointer refers to. |
 | `extern` functions, `@cImport`, `export`/`callconv(.c)` functions called from outside Zig, inline `asm`, raw syscalls (`mmap`, `munmap`) on tracked memory | No body to analyse and no Zig-level contract. A call to one with a tracked object as argument also forces ⊤ on that object. |
 | Function pointers and user vtables (indirect calls), except the `std.mem.Allocator` vtable, which A2 trusts | Target unknown without a points-to analysis over code. |
 | User-defined `std.mem.Allocator` implementations (the implementation code) | Trusted by A2 when used; their own bodies are not checked. |
 | Tracked objects stored in globals, `threadlocal`s, or in heap objects beyond the field-depth bound k | The abstract state is per-call; globals would need whole-program state. |
 | Tracked objects inside containers other than the modelled ones, or as container elements | Needs per-container models with element ownership. |
-| `@memcpy` / `@memset` / `std.mem.copyForwards` over structs holding tracked pointers; struct copies that duplicate an owner (e.g. `var b = a;` for an owner struct, then both used) | Duplicates ownership silently. Plain byte copies are in. |
+| `@memcpy` / `@memset` / `std.mem.copyForwards` whose element type may hold a pointer (3.1 pre-pass); struct copies that duplicate an owner (e.g. `var b = a;` for an owner struct, then both used) | Duplicates ownership silently. Plain byte copies are in. |
 | Any allocator not on the in-list of 3.2 (in 0.17.0 that includes `FixedBufferAllocator`, `BufferFirstAllocator`, `BrkAllocator` and `MemoryPool`) | Different free and reuse semantics; out until a model table entry exists for the pinned version. |
 | Files that do not parse, or a project whose `minimum_zig_version` differs from the pinned version | A1. Today a file that does not parse is reported clean (#42); in `--sound` it is `outside`. |
 
@@ -478,7 +499,8 @@ block `b`):
 
 - **A1 Pinned Zig.** The program is compiled by the exact Zig version
   zbc pins (today `build.zig.zon` says
-  `0.17.0-dev.607+456b2ec07`; the sound mode will pin one tagged
+  `0.17.0-dev.607+456b2ec07`, the version 3.2's std names are
+  checked against; the sound mode will pin one tagged
   version and record it in its output), with its own std. A project
   whose `minimum_zig_version` names another version is `outside`.
 - **A2 Allocator contract.** Every `std.mem.Allocator` implementation
@@ -533,7 +555,8 @@ has all of:
 2. a `zig test` (or `zig run`) under the pinned Zig version, using an
    allocator that obeys A2 (for example the guard allocator of 6.2),
    in which one of the bugs of 5.2 is triggered inside `f`;
-3. no violation of A4-A8 in that execution.
+3. the safe output lists no `zbc-sound-assume` (A7) entry that the
+   execution violates, and the execution violates none of A4-A6 and A8.
 
 A3 and A1-A2 are not on that exclusion list on purpose: if the
 execution only shows the bug because a std model entry disagrees with
@@ -574,7 +597,17 @@ test "zbc: heap-double-free in Owner.reset (src/owner.zig:41)" {
 
 Inputs come from the witness:
 
-- **Allocators**: every allocator parameter gets the guard allocator,
+- **Allocators**: the guard allocator can only be used where the
+  test can inject it. An allocator that the function under test takes
+  as a parameter, or that sits in a field the test fills through
+  `init`, is injected. An allocator the code names directly
+  (`std.heap.page_allocator`, `std.heap.c_allocator`,
+  `std.heap.smp_allocator`) or reads from a global or from a struct
+  field the test cannot set is not; in the scratch copy the generator
+  rewrites such a direct reference to the guard allocator when the
+  reference is a plain expression it can replace, and otherwise leaves
+  the finding `undecided` with the reason "allocator not injectable".
+- Every injectable allocator parameter gets the guard allocator,
   optionally wrapped in `std.testing.FailingAllocator` with the
   `fail_index` the witness names. For "leak or double free on some
   error path" findings where the index is not pinned down,
@@ -635,6 +668,11 @@ generated test imports:
   handler is the only one. If a later Zig version makes that
   impossible, the fallback is to install the guard handler after
   std's and chain to std's for addresses the guard table does not own;
+- page use is capped per test (planned: 64 MiB of address space, set
+  in the generated test); an allocation past the cap makes the test
+  stop with a distinct "guard budget exceeded" result, and the finding
+  stays `undecided` with that reason rather than being confirmed or
+  refuted;
 - `deinit` fails the test on any live block, with its allocation site;
 - it forwards to a backing allocator (the testing allocator) for its
   own metadata.
@@ -896,6 +934,10 @@ more than its exit check shows.
 - Leak and double-free checks on error exits; error-edge summaries.
 - Test generation drives error paths with `FailingAllocator` and
   `checkAllAllocationFailures`.
+- Reword the remark in `src/flow/cfg.zig` (the comment on
+  unmodelled error-union returns, "a residual false-negative") once
+  this lands: the heuristic engine's "sound" there means "no false
+  positive", which is not the guarantee this document defines.
 - Exit check: a fixture matrix over {defer, errdefer} × {return,
   try, return error.X, return f(), break, continue} × {free, no free,
   double free}, each with an expected verdict; the oracle extended to
