@@ -3,6 +3,38 @@
 Infers Zig lifetime, ownership, and cleanup bugs from your code — no
 annotations, no runtime instrumentation.
 
+## What zbc does and does not guarantee
+
+zbc is a heuristic bug finder, not a proof of safety. It reports likely
+lifetime, ownership and cleanup bugs (the [rules](#rules) below) by
+reading your code as written, with no annotations.
+
+It is not sound. A clean run does not prove the code is free of these
+bugs, and a finding can be a false positive. Silence a false positive
+with `// zbc-disable-line: <rule-id>` (see [Suppressions](#suppressions)).
+
+Known limits, all tracked in the open:
+
+- Rules miss bugs. On zbc's own labeled fixtures, recall is 85% (47 of 55)
+  and precision 96% (2 false positives); these are the cases the rules
+  were written for. On a small external corpus of real code, zbc finds 4
+  of 6 labeled bugs. Four rules miss their own fixtures
+  ([#41](https://github.com/ericsssan/zbc/issues/41),
+  [`tools/metrics`](tools/metrics/README.md)).
+- A file that does not parse is reported as clean, with exit 0
+  ([#42](https://github.com/ericsssan/zbc/issues/42)).
+- Some guards are not understood. For example, a dominating
+  `std.debug.assert(x >= 1)` does not count as a zero guard for
+  `index-minus-one-without-zero-guard`
+  ([#47](https://github.com/ericsssan/zbc/issues/47)).
+
+Proof-based verification establishes that a property holds on every
+path. zbc only flags paths that look wrong, so treat its output as a
+review aid, not as a guarantee.
+
+To report a false positive or a missed bug, see
+[False positives and missed bugs](#false-positives-and-missed-bugs).
+
 ## Example
 
 ```zig
