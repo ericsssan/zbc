@@ -137,10 +137,14 @@ CI fails when, against `accuracy_baseline.json`:
 (1) is the case #19 exists for: a suppression that removes a real catch.
 It is checked per finding, so losing one TP while gaining another in the
 same rule still fails. Lines move when a fixture is edited above a
-label, so where a file has as many `zbc-expect` labels for a rule as
-the baseline does, labels are matched by their order in the file (the
-k-th label then and now), not by line number. Where the count changed,
-matching falls back to the exact line.
+label. Labels are matched per rule and file: when that rule's
+`zbc-expect` labels in the file differ from the baseline's only by a
+uniform shift (the same number of labels, every one moved by the same
+line offset), the k-th label then is matched with the k-th label now.
+Any other difference (a label added, removed, or moved by its own
+offset) falls back to matching by exact line, so a TP whose line
+changed reads as lost. Order alone isn't enough: a new caught label
+could otherwise stand in for a lost one.
 
 (2) also catches new `zbc-expect` labels that zbc
 misses. That isn't a regression in zbc, but it lowers recall, so it
@@ -170,8 +174,12 @@ findings that changed category, and needs no Zig, so it takes seconds.
   baseline without one fails on main, which is what should happen: it
   would have failed as a PR.
 - If the base has no baseline yet (the PR that adds it), the check is
-  skipped. After a force push to main the pre-push commit is gone, so
-  the check compares with the pushed tip's first parent instead.
+  skipped. After a force push to main the pre-push commit is no longer
+  on a branch; the workflow fetches it by SHA and compares with its
+  merge-base with the pushed tip, so every rewritten commit is checked
+  and scanned for the trailer. If it can't be fetched, the check falls
+  back to the pushed tip's first parent (`HEAD^`), which covers only the
+  last commit and only its trailer; the run warns when that happens.
 - The trailer only counts in a commit's trailer block (what
   `git interpret-trailers` reads), not as any line of a message body.
 
@@ -186,8 +194,8 @@ false positives), make it visible:
   `Accuracy-Baseline-Change: <reason>`.
 
 Moving a labeled line (for example, editing a fixture above it) does not
-need the override as long as the file's labels for that rule keep their
-count. Moving labels and adding or removing one for the same rule in
+need the override as long as the file's labels for that rule all move
+by the same offset. Moving labels by different offsets, or moving labels and adding or removing one for the same rule in
 the same file in one change still reads as a lost TP: split the change
 or use the override. The baseline
 still lists the old line, so run `--update-baseline` to refresh it.

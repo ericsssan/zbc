@@ -468,12 +468,13 @@ def moved_tps(report, base):
     TPs that are those baseline TPs on a new line.
 
     A key is `rule\tpath:line`.  Lines move when a fixture is edited above
-    a label, so where a file has as many `expect` labels for a rule as in
-    the baseline, labels are matched by their order in the file (the k-th
-    label then and now) rather than by line: a TP is lost only if the
-    k-th label is no longer caught.  Where the count changed (a label was
-    added or removed) the order can't be trusted, so it falls back to the
-    exact line, and a moved TP then reads as lost."""
+    a label, so where a (rule, file)'s `expect` labels differ from the
+    baseline's purely by a uniform shift (as many labels, every one moved
+    by the same line offset), the k-th label then is matched with the k-th
+    label now: a TP is lost only if that label is no longer caught.  Any
+    other difference (a label added, removed or moved on its own) falls
+    back to the exact line, so a moved TP then reads as lost.  Matching by
+    order alone would let a new caught label hide a lost one."""
     def by_group(r):
         g = defaultdict(list)
         for kind in ("tp", "fn"):
@@ -485,7 +486,8 @@ def moved_tps(report, base):
     lost, moved = [], set()
     for rp, was in old.items():
         now = cur.get(rp, [])
-        if len(now) == len(was):
+        shifts = {n[0] - w[0] for w, n in zip(was, now)}
+        if len(now) == len(was) and len(shifts) == 1:
             for (_, was_tp, k_old), (_, is_tp, k_new) in zip(was, now):
                 if was_tp and not is_tp:
                     lost.append(k_old)
