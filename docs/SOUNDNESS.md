@@ -23,8 +23,8 @@ Status: design, not implemented. Tracks epic
 ## 1. Summary
 
 Today zbc is a heuristic bug finder. A clean run proves nothing, and a
-finding can be a false positive (README, "What zbc does and does not
-guarantee", on branch `docs/readme-guarantees`). That is a deliberate
+finding can be a false positive (README, ["What zbc does and does not
+guarantee"](https://github.com/ericsssan/zbc/blob/main/README.md#what-zbc-does-and-does-not-guarantee)). That is a deliberate
 design: the flow analysis is tuned to avoid false positives, not to
 avoid misses (see [4.1](#41-why-todays-flow-analysis-cannot-be-reused-as-is)).
 
@@ -108,10 +108,10 @@ precision; it never makes them unsound.
 | Area | In | Notes |
 | --- | --- | --- |
 | Functions | Non-generic functions: no `comptime` parameters, no `anytype`, return type not computed at comptime. Methods of non-generic structs declared in the project. Recursion and mutual recursion. | Calls *into* std generic types (e.g. `std.ArrayListUnmanaged(u8)`) are in when the std model table covers them (below). |
-| Allocators | Values of type `std.mem.Allocator` from: parameters, `std.testing.allocator`, `std.heap.page_allocator`, `std.heap.c_allocator`, `std.heap.smp_allocator`, `std.heap.ArenaAllocator.allocator()`, `std.heap.DebugAllocator(..).allocator()`. Allocator identity tracked per value. | The allocator *implementation* is trusted, not checked (A2). |
+| Allocators | Values of type `std.mem.Allocator` from: parameters, `std.testing.allocator`, `std.heap.page_allocator`, `std.heap.c_allocator`, `std.heap.smp_allocator`, `std.heap.ArenaAllocator.allocator()`, `std.heap.DebugAllocator(..).allocator()`, `std.heap.SafeAllocator.allocator()` (names as in the pinned Zig version; checked against 0.17.0). Allocator identity tracked per value. | The allocator *implementation* is trusted, not checked (A2). |
 | Allocator API | `create`, `destroy`, `alloc`, `free`, `dupe`, `dupeZ`, `realloc`. M2 stretch: `allocSentinel`, `alignedAlloc`, `resize`, `remap`. | Exact list is the std model table for the pinned Zig version. |
-| Arenas | `ArenaAllocator.init`, `.allocator()`, `.deinit()`; `free` through an arena is a no-op; every arena allocation dies at `deinit`. | `reset` added if M2 time allows; otherwise `outside`. |
-| Ownership transfer | Returning a tracked object (or a struct holding one); writing it through an out-parameter pointer; storing it in a field of `self` or of a local struct; passing it to a callee whose summary consumes that parameter. | Field paths are tracked up to a fixed depth k (planned k = 2: `self.a.b`). Deeper paths are `outside`. |
+| Arenas | `ArenaAllocator.init`, `.allocator()`, `.deinit()`, and `free` through an arena. Every arena allocation dies at `deinit`. A `free` through an arena ends that block's lifetime for use-after-free and double-free purposes, because std's `ArenaAllocator.free` gives the most recent allocation back to the arena and the next allocation reuses it (0.17.0: `lib/std/heap/ArenaAllocator.zig:608-630`). For leak purposes a `free` through an arena is not required: the block is released by `deinit`. | `reset` added if M2 time allows; otherwise `outside`. |
+| Ownership transfer | Returning a tracked object (or a struct holding one); writing it through an out-parameter pointer; storing it in a field of `self` or of a local struct; passing it to a callee whose summary stores it into parameter-reachable memory or frees it. Whether ownership has left the function is decided at each exit from the state at that exit (4.5), not from the fact that a store happened once. | Field contents of objects reachable from parameters are modelled up to a fixed depth k (planned k = 2: `self.a.b`). Deeper chains are `outside`. |
 | Owner structs | Project structs whose fields hold tracked objects, with `deinit`-style methods. Summaries say which fields each method frees. | Same mechanism as today's `may_free_fields`, but computed soundly. |
 | Containers (M2, limited) | `std.ArrayListUnmanaged(T)` / `std.ArrayList(T)` with `T` holding no tracked objects: init, `deinit`, `append`, `appendSlice`, `items`, `toOwnedSlice`. `append*` may reallocate, so a slice from `items` taken before it is stale after it. | Elements that own memory, and hash maps, are `outside` until a later milestone adds models. |
 | Control flow | `if`/`else`, `switch` (no `inline` prongs), `while`, `for`, labeled blocks, `break`, `continue`, `return`, `try`, `catch`, `orelse`, `unreachable`, `@panic`, calls to `noreturn` functions. | `unreachable` is taken as unreachable (A4). |
@@ -138,7 +138,7 @@ the rest.
 | Tracked objects stored in globals, `threadlocal`s, or in heap objects beyond the field-depth bound k | The abstract state is per-call; globals would need whole-program state. |
 | Tracked objects inside containers other than the modelled ones, or as container elements | Needs per-container models with element ownership. |
 | `@memcpy` / `@memset` / `std.mem.copyForwards` over structs holding tracked pointers; struct copies that duplicate an owner (e.g. `var b = a;` for an owner struct, then both used) | Duplicates ownership silently. Plain byte copies are in. |
-| `FixedBufferAllocator`, `StackFallbackAllocator`, `MemoryPool` | Different free semantics; out until modelled. |
+| Any allocator not on the in-list of 3.2 (in 0.17.0 that includes `FixedBufferAllocator`, `BufferFirstAllocator`, `BrkAllocator` and `MemoryPool`) | Different free and reuse semantics; out until a model table entry exists for the pinned version. |
 | Files that do not parse, or a project whose `minimum_zig_version` differs from the pinned version | A1. Today a file that does not parse is reported clean (#42); in `--sound` it is `outside`. |
 
 ### 3.4 What "outside" produces
@@ -247,18 +247,42 @@ Per program point, per function:
 - **Abstract objects.** One per allocation site, with the recency
   abstraction: for a site inside a loop, a "most recent" object (strong
   updates) and a "summary" object for all older ones (weak updates).
-  Objects passed in through parameters get one object per
-  parameter access path. An arena is an object; its allocations are
-  objects that belong to it.
+  Memory reachable from parameters at entry gets entry objects, created
+  lazily per (parameter, field chain) up to depth k. An arena is an
+  object; its allocations are objects that belong to it.
+- **Entry aliasing.** Two pointer parameters (or field chains reachable
+  from them) whose types could refer to the same memory may alias at
+  entry. Their entry objects are therefore not assumed distinct: each
+  points-to set at entry includes the entry objects of every
+  type-compatible parameter, unless the function's printed precondition
+  (A6) says they are disjoint. zbc emits such a precondition only when
+  it is needed for precision, and checks it at every in-subset call
+  site. This applies to writes as well as frees: a write through one
+  parameter is a weak update to every entry object it may alias.
 - **Object state**: a subset of `{live, freed}` (so `{live}`,
   `{freed}`, `{live, freed}` = may be freed), plus the allocator
   identity it came from (an allocator parameter, a named std
   allocator, or an arena object), and for arenas `{alive, deinit}`.
-- **Pointer values**: for each local and each tracked field path
-  (depth ≤ k), a points-to set of abstract objects, plus `null` and
-  `untracked` (provably not allocator memory: stack, comptime data).
-  Derived pointers (sub-slices, field pointers) point to their base
-  object.
+- **Pointer values**: for each local, a points-to set of abstract
+  objects, plus `null` and `untracked` (provably not allocator memory:
+  stack, comptime data). Derived pointers (sub-slices, field pointers)
+  point to their base object.
+- **Field contents** are kept per (abstract object, field), never per
+  access path: the store `x.f = p` and the load `x.f` resolve `x`
+  through `pts(x)` first. A store is a strong update (replaces the
+  field's contents) only when `pts(x)` is exactly one object and that
+  object stands for a single concrete block (a most-recent object, or
+  an entry object no other parameter may alias). Otherwise it is a weak
+  update (union with the old contents). So `x = a; x.f = p;` updates
+  the object `a` points to, and a later read of `a.f` sees `p`. Local
+  structs on the stack are objects too, so the same rule covers
+  `s.buf = ...` for a local `s`.
+- **Must edges.** Alongside the may-contents above, the state keeps the
+  field edges known to hold on every path: an edge is added only by a
+  strong update and removed by any store that may write that field
+  (strong or weak) and by freeing the object that holds it. The exit
+  leak check (4.5) needs these, because "may still be reachable" is not
+  enough to rule a leak out.
 - **⊤ (unknown)**: an object an unknown call may have touched. It may
   be live, freed, or reallocated, and a pointer into it may have been
   stored anywhere reachable from the call's arguments.
@@ -269,17 +293,17 @@ Checks at each statement:
 | --- | --- | --- |
 | use (load, store, slice, pass to a callee that reads) of `p` | every object in `pts(p)` is `{live}` | `{freed}` on all objects: candidate `bug` (UAF). Any `freed` or ⊤ in the set: `undecided`. |
 | `free`/`destroy`/`deinit` of `p` | `pts(p)` is a single object, `{live}`, base pointer, same allocator | `{freed}`: candidate double free. Wrong allocator or derived pointer: candidate invalid free. Anything weaker: `undecided`. |
-| function exit (every exit, including error exits) | every object allocated in this call is freed, returned, stored into memory reachable from a parameter or the return value, or consumed by a callee | Provably still owned and unreachable: candidate leak. May be: `undecided`. |
+| function exit (every exit, including error exits) | every object allocated in this call (other than arena blocks, which are released by `deinit`) is `{freed}`, or is must-reachable at that exit from the return value or a parameter (4.5) | `{live}` and not even may-reachable: candidate leak. Anything weaker: `undecided`. |
 
 A "candidate `bug`" becomes `bug` only when a test reproduces it
 ([section 6](#6-test-generation)); otherwise it is `undecided` with the
 witness attached.
 
-Join is set union on points-to sets and object states (so
-`{live} ⊔ {freed} = {live, freed}`), the opposite of today's join. The
-domain is finite for a given function (finitely many sites, paths up to
-depth k, finite state sets), so the fixpoint terminates without
-widening.
+Join is set union on points-to sets, field contents and object states
+(so `{live} ⊔ {freed} = {live, freed}`), and intersection on must
+edges; the opposite of today's join. The domain is finite for a given
+function (finitely many sites and entry objects up to depth k, finite
+state sets), so the fixpoint terminates without widening.
 
 Path sensitivity: the join loses correlations between branches (the
 classic `if (c) free(p); ... if (!c) use(p);`). Sound mode does not
@@ -320,14 +344,41 @@ this; M3's job is to make it exact and test every combination
 
 ### 4.5 Ownership states and transfer
 
-Ownership is tracked through the points-to sets, not by naming
-conventions. A tracked object is "owned by this call" from allocation
-until one of: it is freed; it is returned (directly or in a struct);
-it is written through an out-parameter; it is stored into a field of
-`self` or another parameter-reachable object (the summary records it);
-it is passed to a callee whose summary consumes that parameter. After
-transfer, uses are still checked (the object can still be freed by
-someone), but the exit-leak check no longer applies.
+Ownership is tracked through the points-to sets and field contents,
+not by naming conventions, and it is decided at each exit, from the
+state at that exit. There is no "transferred" flag that a single store
+sets once and for all.
+
+At each exit (normal return, error return, each with its spliced
+`defer`/`errdefer` bodies applied first), for each object allocated
+during this call:
+
+- `{freed}`: fine.
+- must-reachable from the return value or from a parameter's entry
+  object, through must edges whose holders are not freed: ownership
+  has left the function; fine.
+- `{live}` and not may-reachable from any of those roots: candidate
+  leak.
+- otherwise (`{live, freed}`, ⊤, or reachable only on some paths):
+  `undecided`.
+
+Consequences, all of which make the check fail closed:
+
+- Overwriting the last owning path loses ownership. In
+  `s.buf = try a.alloc(u8, 4); s.buf = &.{};` the second store is a
+  strong update that removes the only edge to the block, so the block
+  is unreachable at exit: candidate leak.
+- Freeing or overwriting the container that holds the only owning path
+  does the same: freed objects are not traversed, and an overwritten
+  field no longer holds the edge.
+- A weak store (to a field of an object that may be one of several)
+  cannot create a must edge, so the stored block is at best
+  `undecided` at exit, never silently "transferred".
+
+A callee's effect reaches the caller through its summary as stores
+into parameter-reachable fields and frees (4.6), applied at the call
+site like the caller's own stores, so the caller's exit check sees
+them. After transfer, uses are still checked.
 
 ### 4.6 Inter-procedural calls and summaries
 
@@ -342,20 +393,26 @@ within a recursive SCC, summaries start at ⊥ and iterate to a fixpoint
 (the summary lattice is finite). A summary records, per pointer
 parameter and per tracked field path reachable from it:
 
-- **reads / writes**: the callee uses the object (caller must have it
-  `{live}`);
+- **reads / writes**: the callee reads or writes the object (caller
+  must have it `{live}`); writes are recorded per field, as the stores
+  the caller must apply (strong or weak, per the rule in 4.3);
 - **frees / may-free**: the callee frees it on all / some paths,
   separately for success and error returns;
-- **consumes / may-consume**: ownership moves into the callee
-  (stored somewhere reachable from another parameter or a global the
-  subset allows, or freed);
+- **consumes / may-consume**: ownership moves out of the caller's
+  hands: the callee stores the object into a field reachable from
+  another parameter (recorded as that store), or frees it. Storing a
+  tracked object in a global is not in the subset (3.3), so a callee
+  that does so is `outside`;
 - **return**: fresh object from allocator parameter i; borrows from
   parameter j's object; untracked; or a struct with these per field;
 - **error behaviour**: which of the above hold on the error return
   (needed for `errdefer` correctness at the caller);
 - **preconditions**: e.g. two pointer parameters must not alias when
-  the callee frees through one and reads the other. Checked at every
-  in-subset call site; assumed at entry points (A6).
+  the callee frees or writes through one and reads, writes or frees
+  through the other. Without such a precondition the callee is
+  analysed with the parameters possibly aliased (4.3). Preconditions
+  are checked at every in-subset call site and assumed at entry points
+  (A6).
 
 No annotations are required. Two escape hatches, both printed in the
 output as assumptions and counted in the coverage line:
@@ -366,7 +423,9 @@ output as assumptions and counted in the coverage line:
 - The std model table (A3): summaries for the std functions in the
   subset, written by hand and versioned with the pinned Zig version.
   Each entry cites the std source lines it was written from, so a
-  reviewer can check it.
+  reviewer can check it. For example, the entry for an arena `free`
+  cites `lib/std/heap/ArenaAllocator.zig:608-630` (0.17.0), which is
+  why it ends the block's lifetime rather than being a no-op (3.2).
 
 ## 5. What "sound" is claimed relative to
 
@@ -426,12 +485,15 @@ block `b`):
   fresh block disjoint from every live block, or `error.OutOfMemory`;
   `free`/`destroy` end the block's lifetime; `realloc` either ends the
   old block and returns a new one or extends in place as specified;
-  `ArenaAllocator.free` is a no-op and `deinit` ends all its blocks.
+  `ArenaAllocator.free` ends the freed block's lifetime (std gives the
+  block back when it is the most recent allocation, so the next
+  allocation may reuse it; 0.17.0 `lib/std/heap/ArenaAllocator.zig:608-630`),
+  calling it is not required, and `deinit` ends all the arena's blocks.
   Allocator implementations themselves are not checked.
 - **A3 std models.** The std functions zbc models behave as their
-  model entries say. A mismatch between an entry and std's source at
-  the pinned version is a bug in zbc (fixable), not a counterexample
-  to the design.
+  model entries say. A3 is checkable, not a free assumption: a model
+  entry that disagrees with std's source at the pinned version is a
+  soundness bug in zbc, handled like any other counterexample (5.4).
 - **A4 No other undefined behaviour.** The execution has no undefined
   or illegal behaviour outside the stated bug classes: no
   out-of-bounds access, no data race, no reaching `unreachable`, no
@@ -471,6 +533,11 @@ has all of:
    allocator that obeys A2 (for example the guard allocator of 6.2),
    in which one of the bugs of 5.2 is triggered inside `f`;
 3. no violation of A4-A8 in that execution.
+
+A3 and A1-A2 are not on that exclusion list on purpose: if the
+execution only shows the bug because a std model entry disagrees with
+std's source at the pinned version, that is still a counterexample. The
+entry is wrong, not the report.
 
 A counterexample is a soundness bug: it blocks releases of `--sound`
 until fixed, gets a regression fixture, and is listed in the changelog.
@@ -531,9 +598,9 @@ confirm.
 
 ### 6.2 The checking allocator
 
-`std.testing.allocator` is not enough on its own. On the Zig versions
-checked while writing this (the 0.18 dev line's `std.heap.SafeAllocator`
-and the older `DebugAllocator`), double frees and leaks are reported,
+`std.testing.allocator` is not enough on its own. In Zig 0.17.0 and
+the 0.18 dev line it is backed by `std.heap.SafeAllocator` (earlier
+versions used `DebugAllocator`). Double frees and leaks are reported,
 but a read after free is not guaranteed to be caught; SafeAllocator's
 own header says most writes after free fault or are eventually
 detected. The testing allocator's implementation also changes between
@@ -547,13 +614,40 @@ generated test imports:
   `VirtualProtect` on Windows), so any later read or write faults;
 - a table of live and freed blocks, so a double free or invalid free
   panics with the allocation's source location;
+- a fault handler (a `SIGSEGV`/`SIGBUS` handler on POSIX, a vectored
+  exception handler on Windows) that maps the faulting address back to
+  the guard table, so a use-after-free fault is attributed to the
+  block, its allocation site and its free site. Without that mapping a
+  segfault cannot be told apart from any other crash and would not
+  confirm the finding (6.1). The handler is part of `GuardAllocator`
+  and is installed only in generated tests;
 - `deinit` fails the test on any live block, with its allocation site;
 - it forwards to a backing allocator (the testing allocator) for its
   own metadata.
 
 It is slow and memory-hungry, which is fine for one test per finding.
 
-### 6.3 When no test can be generated
+### 6.3 What `--confirm` executes
+
+Confirmation compiles and runs the project's own code. `zig test` on
+the scratch copy evaluates the project's `comptime` code, reads files
+through `@embedFile`, runs `build.zig` logic if the generator needs the
+project's module wiring, and then executes the functions under test
+with the privileges of the user running zbc. Static analysis alone
+(`zbc --sound` without `--confirm`) does none of this: it parses source
+and never runs it.
+
+So `--confirm` is off by default, and turning it on is a decision about
+trust, not only about speed:
+
+- run it only on code you would already build and test;
+- in CI on pull requests from untrusted forks, run it in a job with no
+  secrets, no write tokens and no network access (or not at all), the
+  same as you would treat `zig build test` on that code;
+- the scratch directory is created fresh per run and removed after; it
+  is not a sandbox.
+
+### 6.4 When no test can be generated
 
 The finding becomes `undecided` with the reason (for example
 "witness needs an I/O error from `std.fs.File.read`", "branch
@@ -565,7 +659,7 @@ themselves, or into `safe` by restructuring the code (CLR's README
 makes the same recommendation: prefer code shapes whose resource state
 is locally evident).
 
-### 6.4 M1: tests for today's findings
+### 6.5 M1: tests for today's findings
 
 M1 applies the same generator to the heuristic rules' findings (this is
 #50), setting the existing `Problem.verdict` to `confirmed` with the
@@ -609,8 +703,10 @@ heuristic mode only (4.1).
   the pinned `zig` on `PATH` (or `--zig=<path>`). Without `--confirm`,
   candidate bugs are reported as `undecided (not confirmed: --confirm
   not given)`, so the "every `bug` has a test" half still holds.
+  `--confirm` compiles and executes the project's code (6.3), so it is
+  never on by default and is not implied by `--sound`.
 - `zbc --confirm src/` (M1): heuristic mode, with confirmation for the
-  rules in 6.4.
+  rules in 6.5.
 
 Suppressions: `// zbc-disable-line: <rule>` does not turn an `undecided`
 or `bug` into `safe`. A sound-mode suppression is an assumption
@@ -642,6 +738,9 @@ project will start with many `outside` functions.
   `undecided` grow), and suggests rewriting the baseline when it
   improves. (Zirakzigil's `zv-own` has a similar `--baseline` gate
   for its counted-open items.)
+  The `--confirm` part executes the project's code (6.3): on pull
+  requests from untrusted forks, run that job without secrets, write
+  tokens or network, or run `--sound` without `--confirm` there.
 - New code can be required to be `safe` by path:
   `--strict-paths=src/core/`.
 - The generated tests for `bug` verdicts can be written out with
@@ -685,7 +784,8 @@ compiler build, `zig-zv` (its Phase 1, "one small compiler patch"). Its
 `COUNTED`, `FINDINGS`, `UNPROVEN` for constructs outside its supported
 fragment) and says `clean` is "a statement about the constructs the
 checker validated, not about the program", lists known silent classes,
-and reports 211 of 225 seeded mistakes found, 4 unproven, 7 missed.
+and reports, of 225 seeded mistakes, 211 found, 4 unproven, 7 missed
+and 3 counted in the run's footer.
 zbc 2.0's `safe`/`bug`/`undecided`/`outside` verdicts and the
 baseline gate are close to this design; the main differences are that
 zbc reads the AST of unannotated code with no patched compiler, and
@@ -746,7 +846,7 @@ more than its exit check shows.
 - Test generator (6.1) and `GuardAllocator` (6.2), in a test-support
   module; scratch-copy build with the pinned Zig.
 - `zbc --confirm`: sets `verdict = confirmed` with the test as witness
-  for the rules in 6.4, JSON and SARIF carry it (the fields exist).
+  for the rules in 6.5, JSON and SARIF carry it (the fields exist).
 - Exit check: on `test/fixtures` and the external corpus in
   `tools/metrics/external_corpus.json`, report per rule how many
   findings were confirmed. Where the external corpus pins both a buggy
@@ -813,9 +913,10 @@ Open questions:
   allocation-heavy parts of the evaluated projects, start the AIR
   spike. A number is to be agreed before M4 runs, not after.
 - **Q2** Which exact Zig version to pin for sound mode. zbc's
-  `build.zig.zon` currently names a 0.17 dev build, and the testing
-  allocator and std APIs differ between 0.17 and the 0.18 dev line. A
-  tagged release is preferable for A1.
+  `build.zig.zon` currently names a 0.17 dev build. 0.17.0 is now
+  tagged, and the std citations in this doc were checked against it,
+  so it is the proposed pin for A1. std APIs keep changing on the 0.18
+  dev line, so the pin is a real constraint on users.
 - **Q3** Whether to add a bounded path-sensitive pass for `undecided`
   cases caused by correlated branches, and how much it moves.
 - **Q4** The oracle budget for M2/M3 exit (programs × inputs), and
