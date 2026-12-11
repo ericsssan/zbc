@@ -765,3 +765,119 @@ test "nonzero: loop var reset to 0 then accessed is UNPROVEN (no false-negative)
         \\}
     , "p", "buf"));
 }
+
+// ── assert refinement + scalar lower bounds (#47) ─────────────────────────
+
+test "assert: std.debug.assert(i >= 2) then i -= 1 proves i nonzero" {
+    try std.testing.expect(try proveAt(
+        \\fn f(i_in: usize, buf: []const u8) u8 {
+        \\    var i = i_in;
+        \\    std.debug.assert(i >= 2);
+        \\    i -= 1;
+        \\    return buf[i - 1];
+        \\}
+        \\
+    , "i", "buf"));
+}
+
+test "assert: assert(i >= 1) then i -= 1 is UNPROVEN" {
+    try std.testing.expect(!try proveAt(
+        \\fn f(i_in: usize, buf: []const u8) u8 {
+        \\    var i = i_in;
+        \\    assert(i >= 1);
+        \\    i -= 1;
+        \\    return buf[i - 1];
+        \\}
+        \\
+    , "i", "buf"));
+}
+
+test "assert: assert(i != 0) proves i nonzero" {
+    try std.testing.expect(try proveAt(
+        \\fn f(i: usize, buf: []const u8) u8 {
+        \\    assert(i != 0);
+        \\    return buf[i - 1];
+        \\}
+        \\
+    , "i", "buf"));
+}
+
+test "assert: other callee named like assert is ignored" {
+    try std.testing.expect(!try proveAt(
+        \\fn f(i: usize, buf: []const u8) u8 {
+        \\    log.assert(i > 0);
+        \\    return buf[i - 1];
+        \\}
+        \\
+    , "i", "buf"));
+}
+
+test "assert: in the other branch does not dominate" {
+    try std.testing.expect(!try proveAt(
+        \\fn f(i: usize, c: bool, buf: []const u8) u8 {
+        \\    if (c) {
+        \\        assert(i > 0);
+        \\    } else {
+        \\        return buf[i - 1];
+        \\    }
+        \\    return 0;
+        \\}
+        \\
+    , "i", "buf"));
+}
+
+test "assert: i *= k after the assert drops the fact" {
+    try std.testing.expect(!try proveAt(
+        \\fn f(i_in: usize, k: usize, buf: []const u8) u8 {
+        \\    var i = i_in;
+        \\    assert(i > 0);
+        \\    i *= k;
+        \\    return buf[i - 1];
+        \\}
+        \\
+    , "i", "buf"));
+}
+
+test "nonzero: k > start + 1 then k -= 1 keeps k nonzero (literal start)" {
+    try std.testing.expect(try proveAt(
+        \\fn f(k_in: usize, buf: []const u8) u8 {
+        \\    var k = k_in;
+        \\    if (k > 0 + 1) {
+        \\        k -= 1;
+        \\        return buf[k - 1];
+        \\    }
+        \\    return 0;
+        \\}
+        \\
+    , "k", "buf"));
+}
+
+test "nonzero: labeled switch arm sees other arms' mutations" {
+    try std.testing.expect(!try proveAt(
+        \\fn f(op: u8, buf: []const u8) u8 {
+        \\    var i: usize = 1;
+        \\    sw: switch (op) {
+        \\        0 => {
+        \\            i -= 1;
+        \\            continue :sw 1;
+        \\        },
+        \\        else => return buf[i - 1],
+        \\    }
+        \\}
+        \\
+    , "i", "buf"));
+}
+
+test "nonzero: a switch that reassigns the scalar drops its fact afterward" {
+    try std.testing.expect(!try proveAt(
+        \\fn f(op: u8, buf: []const u8) u8 {
+        \\    var i: usize = 1;
+        \\    switch (op) {
+        \\        0 => i = 0,
+        \\        else => {},
+        \\    }
+        \\    return buf[i - 1];
+        \\}
+        \\
+    , "i", "buf"));
+}
