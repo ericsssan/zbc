@@ -303,10 +303,10 @@ fn checkBody(
             if (hasAndGuard(tags, tree, t, &.{idx_name})) continue;
             if (hasOrGuard(tags, tree, t, &.{idx_name})) continue;
             if (isInGuardedRange(guarded.items, t, &.{idx_name})) continue;
-            if (hasAssertGuard(tags, tree, t, &.{idx_name})) continue;
+            if (hasAssertGuard(tags, tree, first, t, &.{idx_name})) continue;
             if (hasEarlyReturnGuard(tags, tree, t, &.{idx_name})) continue;
             if (hasIncrementGuard(tags, tree, t, &.{idx_name})) continue;
-            if (hasInitToOneGuard(tags, tree, t, &.{idx_name})) continue;
+            if (hasInitToOneGuard(tags, tree, first, t, &.{idx_name})) continue;
             // Sound value-range oracle: provably-nonzero index ⇒ `i - 1` cannot
             // underflow.  Catches dominating guards the token heuristics above
             // miss (cross-statement `if (i > 0) {...}`, early-return on zero,
@@ -341,11 +341,11 @@ fn checkBody(
             if (hasAndGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
             if (hasOrGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
             if (isInGuardedRange(guarded.items, t, &.{ outer_name, idx_name })) continue;
-            if (hasAssertGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
+            if (hasAssertGuard(tags, tree, first, t, &.{ outer_name, idx_name })) continue;
             if (hasEarlyReturnGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
             if (hasZeroAccessGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
             if (hasIncrementGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
-            if (hasInitToOneGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
+            if (hasInitToOneGuard(tags, tree, first, t, &.{ outer_name, idx_name })) continue;
             if (hasPriorArithmeticGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
             // Value-range oracle: when the index is `outer.len`, a dominating
             // proof that `outer` is non-empty makes `outer.len - 1` safe.
@@ -383,7 +383,7 @@ fn checkBody(
             if (hasAndGuard(tags, tree, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasOrGuard(tags, tree, t, &.{ recv_name, field_name, "len" })) continue;
             if (isInGuardedRange(guarded.items, t, &.{ recv_name, field_name, "len" })) continue;
-            if (hasAssertGuard(tags, tree, t, &.{ recv_name, field_name, "len" })) continue;
+            if (hasAssertGuard(tags, tree, first, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasEarlyReturnGuard(tags, tree, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasZeroAccessGuard(tags, tree, t, &.{ recv_name, field_name })) continue;
             // Value-range oracle: index is `recv.field.len`; a dominating proof
@@ -678,7 +678,9 @@ fn collectGuardedRanges(
                     ttags[ct2 + 2] == .identifier and
                     ttags[ct2 + 4] == .number_literal)
                 {
-                    if (isPositiveGuardTriple(ttags, tree, ct2, ct2 + 3, ct2 + 4)) {
+                    if (isPositiveGuardTriple(ttags, tree, ct2, ct2 + 3, ct2 + 4) and
+                        isJunctAtom(ttags, wf, wl + 1, ct2, .keyword_or))
+                    {
                         try out.append(gpa, .{
                             .names = .{ tree.tokenSlice(ct2), tree.tokenSlice(ct2 + 2), "" },
                             .n = 2,
@@ -692,7 +694,9 @@ fn collectGuardedRanges(
                 }
                 // Simple: IDENT cmp VALUE
                 if (ct2 + 2 <= wl and ttags[ct2 + 2] == .number_literal) {
-                    if (isPositiveGuardTriple(ttags, tree, ct2, ct2 + 1, ct2 + 2)) {
+                    if (isPositiveGuardTriple(ttags, tree, ct2, ct2 + 1, ct2 + 2) and
+                        isJunctAtom(ttags, wf, wl + 1, ct2, .keyword_or))
+                    {
                         try out.append(gpa, .{
                             .names = .{ tree.tokenSlice(ct2), "", "" },
                             .n = 1,
@@ -754,7 +758,9 @@ fn collectGuardedRanges(
                 const val = tree.tokenSlice(ct + 4);
                 const outer = tree.tokenSlice(ct);
                 const inner = tree.tokenSlice(ct + 2);
-                if (isPositiveGuardTriple(ttags, tree, ct, ct + 3, ct + 4)) {
+                if (isPositiveGuardTriple(ttags, tree, ct, ct + 3, ct + 4) and
+                    isJunctAtom(ttags, cf, cl + 1, ct, .keyword_or))
+                {
                     try out.append(gpa, .{
                         .names = .{ outer, inner, "" },
                         .n = 2,
@@ -762,7 +768,9 @@ fn collectGuardedRanges(
                         .first = tree.firstToken(ifd.ast.then_expr),
                         .last = tree.lastToken(ifd.ast.then_expr),
                     });
-                } else if (cmp == .equal_equal and std.mem.eql(u8, val, "0")) {
+                } else if (cmp == .equal_equal and std.mem.eql(u8, val, "0") and
+                    isJunctAtom(ttags, cf, cl + 1, ct, .keyword_and))
+                {
                     if (ifd.ast.else_expr.unwrap()) |else_node| {
                         try out.append(gpa, .{
                             .names = .{ outer, inner, "" },
@@ -781,7 +789,9 @@ fn collectGuardedRanges(
                 const cmp = ttags[ct + 1];
                 const val = tree.tokenSlice(ct + 2);
                 const ident = tree.tokenSlice(ct);
-                if (isPositiveGuardTriple(ttags, tree, ct, ct + 1, ct + 2)) {
+                if (isPositiveGuardTriple(ttags, tree, ct, ct + 1, ct + 2) and
+                    isJunctAtom(ttags, cf, cl + 1, ct, .keyword_or))
+                {
                     try out.append(gpa, .{
                         .names = .{ ident, "", "" },
                         .n = 1,
@@ -789,7 +799,9 @@ fn collectGuardedRanges(
                         .first = tree.firstToken(ifd.ast.then_expr),
                         .last = tree.lastToken(ifd.ast.then_expr),
                     });
-                } else if (cmp == .equal_equal and std.mem.eql(u8, val, "0")) {
+                } else if (cmp == .equal_equal and std.mem.eql(u8, val, "0") and
+                    isJunctAtom(ttags, cf, cl + 1, ct, .keyword_and))
+                {
                     if (ifd.ast.else_expr.unwrap()) |else_node| {
                         try out.append(gpa, .{
                             .names = .{ ident, "", "" },
@@ -812,7 +824,7 @@ fn collectGuardedRanges(
                 ttags[ct + 4] == .number_literal)
             {
                 const n_val = std.fmt.parseUnsigned(u64, tree.tokenSlice(ct + 4), 0) catch 0;
-                if (n_val >= 1) {
+                if (n_val >= 1 and isJunctAtom(ttags, cf, cl + 1, ct, .keyword_or)) {
                     try out.append(gpa, .{
                         .names = .{ tree.tokenSlice(ct), "", "" },
                         .n = 1,
@@ -925,12 +937,14 @@ fn collectGuardedRanges(
             if (ttags[st3] != .identifier) continue;
             if (!std.mem.eql(u8, tree.tokenSlice(st3), "assert")) continue;
             if (ttags[st3 + 1] != .l_paren) continue;
-            // Dotted: assert ( OUTER . INNER cmp 0 )
+            if (!isTrustedAssert(ttags, tree, st3)) continue;
+            // Dotted: assert ( OUTER . INNER cmp 0 ) — the whole condition.
             if (ttags[st3 + 2] == .identifier and
                 ttags[st3 + 3] == .period and
                 ttags[st3 + 4] == .identifier and
                 ttags[st3 + 6] == .number_literal and
-                std.mem.eql(u8, tree.tokenSlice(st3 + 6), "0"))
+                std.mem.eql(u8, tree.tokenSlice(st3 + 6), "0") and
+                ttags[st3 + 7] == .r_paren)
             {
                 const cmp3 = ttags[st3 + 5];
                 if (cmp3 == .angle_bracket_right or cmp3 == .bang_equal) {
@@ -941,9 +955,11 @@ fn collectGuardedRanges(
                         .n = 2,
                         .pair = true,
                         // From the assert on: an assert after the subscript
-                        // does not cover it (#47).
+                        // does not cover it (#47).  The path is reached
+                        // through `OUTER`, so any call, loop, block end or
+                        // write to it may change it: stop there.
                         .first = st3,
-                        .last = body_last,
+                        .last = dottedAssertReach(tree, st3 + 8, body_last, outer3, inner3),
                     });
                 }
             }
@@ -1069,6 +1085,26 @@ fn collectGuardedRanges(
     return out;
 }
 
+/// Last token a function-wide dotted assert on `outer.inner` still covers:
+/// up to the first call, loop, block end, assignment to or address-of `outer`.
+fn dottedAssertReach(tree: *const Ast, from: Ast.TokenIndex, body_last: Ast.TokenIndex, outer: []const u8, inner: []const u8) Ast.TokenIndex {
+    const tags = tree.tokens.items(.tag);
+    var j = from;
+    while (j < body_last) : (j += 1) {
+        switch (tags[j]) {
+            .keyword_while, .keyword_for, .r_brace => return j,
+            .l_paren => if (j > 0 and value_range.callInTokens(tree, j - 1, j + 1)) return j,
+            .identifier => {
+                const id = tree.tokenSlice(j);
+                if (std.mem.eql(u8, id, outer) and value_range.addressTakenAt(tags, from, j)) return j;
+                if ((std.mem.eql(u8, id, outer) or std.mem.eql(u8, id, inner)) and isAssignTok(tags[j + 1])) return j;
+            },
+            else => {},
+        }
+    }
+    return body_last;
+}
+
 /// True when `node` is an array-init literal whose element list (between
 /// `{` and `}`) contains only positive integer literals (no zero, no
 /// variable references).  Handles all `array_init*` node variants.
@@ -1162,6 +1198,7 @@ fn isInGuardedRange(
 fn hasAssertGuard(
     tags: []const std.zig.Token.Tag,
     tree: *const Ast,
+    body_first: Ast.TokenIndex,
     t: Ast.TokenIndex,
     guard_names: []const []const u8,
 ) bool {
@@ -1174,13 +1211,10 @@ fn hasAssertGuard(
         if (tags[k] != .identifier) continue;
         if (!std.mem.eql(u8, tree.tokenSlice(k), "assert")) continue;
         if (k + 1 >= t or tags[k + 1] != .l_paren) continue;
-        // A bare `assert` must be `std.debug.assert` (a local `fn assert` or a
-        // soft-assert alias need not panic); `X.assert` must be `[std.]debug`.
-        if (k >= 2 and tags[k - 1] == .period) {
-            if (!std.mem.eql(u8, tree.tokenSlice(k - 2), "debug")) continue;
-        } else if (!value_range.fileBindsDebugAssert(tree)) continue;
-        if (!assertDominates(tags, tree, k, t, guard_names)) continue;
-        if (guardAddressTakenBefore(tags, tree, k, guard_names)) continue;
+        if (!isTrustedAssert(tags, tree, k)) continue;
+        if (!assertDominates(tags, tree, body_first, k, t, guard_names)) continue;
+        if (guardAddressTakenBefore(tags, tree, body_first, k, guard_names)) continue;
+        const close = matchingParen(tags, k + 1) orelse continue;
 
         // Scan inside assert( ... ) for any IDENT (> | !=) 0 pattern.
         // Stop at the first unbalanced `)` or after 26 tokens.
@@ -1206,7 +1240,8 @@ fn hasAssertGuard(
             if (ct + 4 < t and
                 tags[ct + 1] == .period and
                 tags[ct + 2] == .identifier and
-                isNonzeroCmpLiteral(tags, tree, ct + 3, ct + 4))
+                isNonzeroCmpLiteral(tags, tree, ct + 3, ct + 4) and
+                isJunctAtom(tags, k + 2, close, ct, .keyword_or))
             {
                 const outer_id = tree.tokenSlice(ct);
                 const inner_id = tree.tokenSlice(ct + 2);
@@ -1222,7 +1257,9 @@ fn hasAssertGuard(
             }
 
             // Simple: IDENT (> 0 | != 0 | >= N≥1)
-            if (ct + 2 < t and isNonzeroCmpLiteral(tags, tree, ct + 1, ct + 2)) {
+            if (ct + 2 < t and isNonzeroCmpLiteral(tags, tree, ct + 1, ct + 2) and
+                isJunctAtom(tags, k + 2, close, ct, .keyword_or))
+            {
                 const guard_id = tree.tokenSlice(ct);
                 for (guard_names) |gn| {
                     if (std.mem.eql(u8, guard_id, gn)) return true;
@@ -1236,7 +1273,8 @@ fn hasAssertGuard(
                 tags[ct + 1] == .equal_equal and
                 tags[ct + 2] == .number_literal and
                 std.mem.eql(u8, tree.tokenSlice(ct + 2), "0") and
-                tags[ct + 3] == .keyword_or)
+                tags[ct + 3] == .keyword_or and
+                isJunctAtom(tags, k + 2, close, ct, .keyword_and))
             {
                 const guard_id = tree.tokenSlice(ct);
                 for (guard_names) |gn| {
@@ -1279,6 +1317,7 @@ fn isNonzeroCmpLiteral(
 fn assertDominates(
     tags: []const std.zig.Token.Tag,
     tree: *const Ast,
+    body_first: Ast.TokenIndex,
     k: Ast.TokenIndex,
     t: Ast.TokenIndex,
     guard_names: []const []const u8,
@@ -1339,13 +1378,19 @@ fn assertDominates(
         if (tags[j] != .identifier) continue;
         const op = tags[j + 1];
         if (op == .plus_equal or !isAssignTok(op)) {
-            // `&name` may let a callee write it.
-            if (!(j > 0 and tags[j - 1] == .ampersand)) continue;
+            // `&name` (also `&(name)`) may let a callee write it.
+            if (!value_range.addressTakenAt(tags, 0, j)) continue;
         }
         const id = tree.tokenSlice(j);
         for (guard_names) |gn| {
             if (std.mem.eql(u8, id, gn)) return false;
         }
+    }
+    // A non-local root (a global, or a field path such as `self.n` reached
+    // through a pointer) can be written by any call before the use.
+    const dotted = guard_names.len > 1;
+    if (dotted or !value_range.nameIsFnLocal(tree, body_first, t, guard_names[0])) {
+        if (value_range.callInTokens(tree, close + 1, end)) return false;
     }
     return true;
 }
@@ -1356,20 +1401,116 @@ fn assertDominates(
 fn guardAddressTakenBefore(
     tags: []const std.zig.Token.Tag,
     tree: *const Ast,
+    body_first: Ast.TokenIndex,
     k: Ast.TokenIndex,
     guard_names: []const []const u8,
 ) bool {
+    // Scan the whole body up to the assert: a nested `struct { fn g() }` in
+    // between must not hide an earlier `&n`.
     var j = k;
-    while (j > 0) {
+    while (j > body_first) {
         j -= 1;
-        if (tags[j] == .keyword_fn) return false;
-        if (tags[j] != .identifier or j == 0 or tags[j - 1] != .ampersand) continue;
+        if (tags[j] != .identifier or !value_range.addressTakenAt(tags, body_first, j)) continue;
         const id = tree.tokenSlice(j);
         for (guard_names) |gn| {
             if (std.mem.eql(u8, id, gn)) return true;
         }
     }
     return false;
+}
+
+/// Is the `assert` name token at `k` a trusted `std.debug.assert`?  A bare
+/// `assert` must be bound to it file-wide (a local `fn assert` or soft-assert
+/// alias need not panic); `debug.assert` needs `debug` bound to `std.debug`;
+/// `std.debug.assert` and `@import("std").debug.assert` are trusted as is.
+fn isTrustedAssert(tags: []const std.zig.Token.Tag, tree: *const Ast, k: Ast.TokenIndex) bool {
+    if (k < 2 or tags[k - 1] != .period) return value_range.fileBindsDebugAssert(tree);
+    if (tags[k - 2] != .identifier or !std.mem.eql(u8, tree.tokenSlice(k - 2), "debug")) return false;
+    if (k >= 3 and tags[k - 3] == .period) {
+        if (k >= 4 and tags[k - 4] == .identifier and std.mem.eql(u8, tree.tokenSlice(k - 4), "std"))
+            return !(k >= 5 and tags[k - 5] == .period);
+        if (k >= 7 and tags[k - 4] == .r_paren and tags[k - 5] == .string_literal and
+            std.mem.eql(u8, tree.tokenSlice(k - 5), "\"std\"") and tags[k - 6] == .l_paren and
+            tags[k - 7] == .builtin and std.mem.eql(u8, tree.tokenSlice(k - 7), "@import")) return true;
+        return false;
+    }
+    return value_range.fileBindsStdDebug(tree);
+}
+
+/// Matching `)` for the `(` at `open`.
+fn matchingParen(tags: []const std.zig.Token.Tag, open: Ast.TokenIndex) ?Ast.TokenIndex {
+    var depth: u32 = 0;
+    var j = open;
+    while (j < tags.len) : (j += 1) {
+        if (tags[j] == .l_paren) depth += 1 else if (tags[j] == .r_paren) {
+            depth -= 1;
+            if (depth == 0) return j;
+        }
+    }
+    return null;
+}
+
+/// Does the comparison atom at `pos` in the condition `[lo, hi)` decide the
+/// condition the plain way?  With `bad = .keyword_or`: the condition is true
+/// only if the atom is (it is a conjunct — no enclosing `or`).  With
+/// `bad = .keyword_and`: the condition is false only if the atom is (a
+/// disjunct).  Either way the atom must not sit under a `!` or inside a call's
+/// argument list or a subscript.
+fn isJunctAtom(
+    tags: []const std.zig.Token.Tag,
+    lo: Ast.TokenIndex,
+    hi: Ast.TokenIndex,
+    pos: Ast.TokenIndex,
+    bad: std.zig.Token.Tag,
+) bool {
+    var stack: [32]Ast.TokenIndex = undefined;
+    var sp: usize = 0;
+    var j = lo;
+    while (j < pos) : (j += 1) {
+        switch (tags[j]) {
+            .l_paren, .l_bracket, .l_brace => {
+                if (sp == stack.len) return false;
+                stack[sp] = j;
+                sp += 1;
+            },
+            .r_paren, .r_bracket, .r_brace => {
+                if (sp == 0) return false;
+                sp -= 1;
+            },
+            else => {},
+        }
+    }
+    const encl = stack[0..sp];
+    for (encl) |op| {
+        if (tags[op] != .l_paren) return false;
+        if (op > lo and tags[op - 1] != .l_paren and tags[op - 1] != .keyword_and and
+            tags[op - 1] != .keyword_or) return false;
+    }
+    if (pos > lo and tags[pos - 1] == .bang) return false;
+    // A `bad` junctor whose innermost open group encloses `pos` (or the
+    // condition root) means the atom does not decide the condition.
+    var sp2: usize = 0;
+    var stack2: [32]Ast.TokenIndex = undefined;
+    j = lo;
+    while (j < hi) : (j += 1) {
+        switch (tags[j]) {
+            .l_paren, .l_bracket, .l_brace => {
+                if (sp2 == stack2.len) return false;
+                stack2[sp2] = j;
+                sp2 += 1;
+            },
+            .r_paren, .r_bracket, .r_brace => {
+                if (sp2 == 0) break;
+                sp2 -= 1;
+            },
+            else => if (tags[j] == bad) {
+                if (sp2 == 0) return false;
+                const g = stack2[sp2 - 1];
+                for (encl) |op| if (op == g) return false;
+            },
+        }
+    }
+    return true;
 }
 
 fn isAssignTok(tag: std.zig.Token.Tag) bool {
@@ -1698,12 +1839,15 @@ fn hasIncrementGuard(
 fn hasInitToOneGuard(
     tags: []const std.zig.Token.Tag,
     tree: *const Ast,
+    body_first: Ast.TokenIndex,
     t: Ast.TokenIndex,
     guard_names: []const []const u8,
 ) bool {
     if (t < 5) return false;
     const window: u32 = 50;
-    const start: Ast.TokenIndex = if (t >= window) t - window else 0;
+    // Function-local declarations only: a file-scope `var g = 1;` can be
+    // reset by any other function.
+    const start: Ast.TokenIndex = @max(if (t >= window) t - window else 0, body_first);
     var k: Ast.TokenIndex = t;
     while (k > start) {
         k -= 1;
@@ -1958,6 +2102,7 @@ test "index-minus-one-without-zero-guard: Form A suppressed by assert guard (sim
 
 test "index-minus-one-without-zero-guard: Form B suppressed by assert guard (dotted)" {
     try testing.expectNoFire(check,
+        \\const assert = @import("std").debug.assert;
         \\fn f(buf: []const u8, s: anytype) u8 {
         \\    assert(s.len > 0);
         \\    return buf[s.len - 1];
@@ -2243,6 +2388,7 @@ test "index-minus-one-without-zero-guard: for input entries[0..entries.len-1] su
 
 test "index-minus-one-without-zero-guard: assert(x.len > 0) anywhere in body suppresses" {
     try testing.expectNoFire(check,
+        \\const assert = @import("std").debug.assert;
         \\fn f(buf: []const u8) u8 {
         \\    assert(buf.len > 0);
         \\    const n = buf.len;
@@ -2956,3 +3102,201 @@ test "index-minus-one-without-zero-guard: non-std soft assert alias is not a gua
         \\
     );
 }
+
+// ── #57 / #61 probes ──
+
+test "index-minus-one-without-zero-guard: #57 assert with or-disjunct fires" {
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\fn f(buf: []const u8, n: usize, q: bool) u8 {
+        \\    std.debug.assert(q or n > 0);
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #57 if with or-disjunct fires" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize, q: bool) u8 {
+        \\    if (q or n > 0) {
+        \\        return buf[n - 1];
+        \\    }
+        \\    return 0;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #57 or where every disjunct bounds n is silent" {
+    try testing.expectNoFire(check,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    if (n > 3 or n > 0) {
+        \\        return buf[n - 1];
+        \\    }
+        \\    return 0;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #57 pointer taken after assert then written fires" {
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\fn f(buf: []const u8, n_in: usize) u8 {
+        \\    var n = n_in;
+        \\    std.debug.assert(n > 0);
+        \\    const p = &n;
+        \\    p.* = 0;
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #57 self method call after assert on self field fires" {
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\const S = struct {
+        \\    buf: []const u8,
+        \\    n: usize,
+        \\    fn reset(self: *S) void { self.n = 0; }
+        \\    fn f(self: *S) u8 {
+        \\        std.debug.assert(self.n > 0);
+        \\        self.reset();
+        \\        return self.buf[self.n - 1];
+        \\    }
+        \\};
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #57 assert(!(n == 0)) is a guard" {
+    try testing.expectNoFire(check,
+        \\const std = @import("std");
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    std.debug.assert(!(n == 0));
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #61 zero(&(n)) after assert fires" {
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\fn f(buf: []const u8, n_in: usize) u8 {
+        \\    var n = n_in;
+        \\    std.debug.assert(n > 0);
+        \\    zero(&(n));
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #61 global assert fact dropped by a call" {
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\var gn: usize = 1;
+        \\fn resetG() void { gn = 0; }
+        \\fn f(buf: []const u8) u8 {
+        \\    std.debug.assert(gn > 0);
+        \\    resetG();
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #61 global assert fact without a call is silent" {
+    try testing.expectNoFire(check,
+        \\const std = @import("std");
+        \\var gn: usize = 1;
+        \\fn f(buf: []const u8) u8 {
+        \\    std.debug.assert(gn > 0);
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #61 inner struct fn does not hide earlier &n" {
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\fn f(buf: []const u8, n_in: usize) u8 {
+        \\    var n = n_in;
+        \\    const p = &n;
+        \\    const T = struct {
+        \\        fn g() void {}
+        \\    };
+        \\    _ = T;
+        \\    std.debug.assert(n > 0);
+        \\    p.* = 0;
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #61 local debug struct is not std.debug" {
+    try testing.expectFires(check, R,
+        \\const debug = struct {
+        \\    fn assert(ok: bool) void {
+        \\        _ = ok;
+        \\    }
+        \\};
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    debug.assert(n > 0);
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #61 debug bound to std.debug is trusted" {
+    try testing.expectNoFire(check,
+        \\const std = @import("std");
+        \\const debug = std.debug;
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    debug.assert(n > 0);
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #61 assert bound via @import(\"std\").debug.assert" {
+    try testing.expectNoFire(check,
+        \\const assert = @import("std").debug.assert;
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    assert(n > 0);
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #61 assert(!(n > 0)) fires" {
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    std.debug.assert(!(n > 0));
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #61 if (!(n > 0)) fires" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    if (!(n > 0)) {
+        \\        return buf[n - 1];
+        \\    }
+        \\    return 0;
+        \\}
+        \\
+    );
+}
+

@@ -781,7 +781,11 @@ fn assertCondition(tree: *const Ast, node: Ast.Node.Index) ?Ast.Node.Index {
             const fa = tree.nodeData(callee).node_and_token;
             if (!std.mem.eql(u8, tree.tokenSlice(fa[1]), "assert")) return null;
             const src = nodeSrc(tree, fa[0]);
-            if (!std.mem.eql(u8, src, "std.debug") and !std.mem.eql(u8, src, "debug")) return null;
+            if (std.mem.eql(u8, src, "debug")) {
+                // A bare `debug` must be bound to `std.debug`; a local
+                // `const debug = struct { fn assert... }` need not panic.
+                if (!fileBindsStdDebug(tree)) return null;
+            } else if (!std.mem.eql(u8, src, "std.debug") and !std.mem.eql(u8, src, "@import(\"std\").debug")) return null;
         },
         else => return null,
     }
@@ -807,12 +811,23 @@ fn analyzeAssert(o: *Oracle, cond: Ast.Node.Index, st: *State) error{OutOfMemory
     if (refine.then_container) |n| if (nameEscapesInBody(o, n)) {
         refine.then_container = null;
     };
+    // A fact about a non-local root (a global, or a field path such as
+    // `self.n` reached through a pointer) can be changed by any call between
+    // the assert and the use: trust it only when no call intervenes.
+    if (refine.then_scalar) |n| if (!assertFactStable(o, cond, n)) {
+        refine.then_scalar = null;
+    };
+    if (refine.then_container) |n| if (!assertFactStable(o, cond, n)) {
+        refine.then_container = null;
+    };
     try applyRefine(o, st, refine.then_scalar, refine.then_scalar_min, refine.then_container, refine.then_container_min);
     return .{};
 }
 
 /// Does the file bind `assert` to `std.debug.assert` / `debug.assert`
-/// (`const assert = std.debug.assert;`) with no local `fn assert`?
+/// (`const assert = std.debug.assert;`, also spelled
+/// `@import("std").debug.assert`) with no local `fn assert`?  A bare
+/// `debug.assert` counts only when `debug` is itself bound to `std.debug`.
 pub fn fileBindsDebugAssert(tree: *const Ast) bool {
     const n: u32 = @intCast(tree.tokens.len);
     var bound = false;
@@ -823,14 +838,124 @@ pub fn fileBindsDebugAssert(tree: *const Ast) bool {
             std.mem.eql(u8, tree.tokenSlice(i + 1), "assert")) return false;
         if (tag != .identifier or !std.mem.eql(u8, tree.tokenSlice(i), "assert")) continue;
         if (tree.tokenTag(i + 1) != .equal) continue;
-        var j = i + 2;
-        if (j + 2 < n and tree.tokenTag(j) == .identifier and std.mem.eql(u8, tree.tokenSlice(j), "std") and
-            tree.tokenTag(j + 1) == .period) j += 2;
+        const after_std = skipStdPrefix(tree, i + 2);
+        const j = after_std orelse i + 2;
         if (j + 3 < n and tree.tokenTag(j) == .identifier and std.mem.eql(u8, tree.tokenSlice(j), "debug") and
             tree.tokenTag(j + 1) == .period and tree.tokenTag(j + 2) == .identifier and
-            std.mem.eql(u8, tree.tokenSlice(j + 2), "assert") and tree.tokenTag(j + 3) == .semicolon) bound = true;
+            std.mem.eql(u8, tree.tokenSlice(j + 2), "assert") and tree.tokenTag(j + 3) == .semicolon)
+        {
+            if (after_std != null or fileBindsStdDebug(tree)) bound = true;
+        }
     }
     return bound;
+}
+
+/// Does the file bind `const debug = std.debug;` (or `@import("std").debug`)?
+pub fn fileBindsStdDebug(tree: *const Ast) bool {
+    const n: u32 = @intCast(tree.tokens.len);
+    var i: u32 = 0;
+    while (i + 2 < n) : (i += 1) {
+        if (tree.tokenTag(i) != .keyword_const or tree.tokenTag(i + 1) != .identifier or
+            !std.mem.eql(u8, tree.tokenSlice(i + 1), "debug") or tree.tokenTag(i + 2) != .equal) continue;
+        const j = skipStdPrefix(tree, i + 3) orelse continue;
+        if (j + 1 < n and tree.tokenTag(j) == .identifier and std.mem.eql(u8, tree.tokenSlice(j), "debug") and
+            tree.tokenTag(j + 1) == .semicolon) return true;
+    }
+    return false;
+}
+
+/// `std .` or `@import ( "std" ) .` starting at `j`: returns the token after
+/// the trailing `.`, else null.
+fn skipStdPrefix(tree: *const Ast, j: u32) ?u32 {
+    const n: u32 = @intCast(tree.tokens.len);
+    if (j + 1 < n and tree.tokenTag(j) == .identifier and std.mem.eql(u8, tree.tokenSlice(j), "std") and
+        tree.tokenTag(j + 1) == .period) return j + 2;
+    if (j + 4 < n and tree.tokenTag(j) == .builtin and std.mem.eql(u8, tree.tokenSlice(j), "@import") and
+        tree.tokenTag(j + 1) == .l_paren and tree.tokenTag(j + 2) == .string_literal and
+        std.mem.eql(u8, tree.tokenSlice(j + 2), "\"std\"") and tree.tokenTag(j + 3) == .r_paren and
+        tree.tokenTag(j + 4) == .period) return j + 5;
+    return null;
+}
+
+/// Is the `&` address-of operator applied to the name at `i`, possibly through
+/// parentheses (`&n`, `&(n)`, `&((n))`)?
+pub fn addressTakenAt(tags: []const std.zig.Token.Tag, first: Ast.TokenIndex, i: Ast.TokenIndex) bool {
+    var j = i;
+    while (j > first and tags[j - 1] == .l_paren) j -= 1;
+    return j > first and tags[j - 1] == .ampersand;
+}
+
+/// Is there a call (`name(` or `@call(`) in the token range [from, to)?
+/// A nested `fn name(` declaration is not a call; `assert(` cannot write.
+pub fn callInTokens(tree: *const Ast, from: Ast.TokenIndex, to: Ast.TokenIndex) bool {
+    const tags = tree.tokens.items(.tag);
+    var j = from;
+    while (j + 1 < to) : (j += 1) {
+        if (tags[j + 1] != .l_paren) continue;
+        switch (tags[j]) {
+            .identifier => {
+                if (j > 0 and tags[j - 1] == .keyword_fn) continue;
+                if (std.mem.eql(u8, tree.tokenSlice(j), "assert")) continue;
+                return true;
+            },
+            .builtin => if (std.mem.eql(u8, tree.tokenSlice(j), "@call")) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// Is `name` a parameter of the function whose body starts at `body_first`
+/// (`name :` in the prototype), or declared with `var`/`const` in the body?
+pub fn nameIsFnLocal(tree: *const Ast, body_first: Ast.TokenIndex, body_last: Ast.TokenIndex, name: []const u8) bool {
+    const tags = tree.tokens.items(.tag);
+    var j = body_first;
+    while (j > 0) {
+        j -= 1;
+        if (tags[j] == .keyword_fn) break;
+        if (tags[j] == .identifier and tags[j + 1] == .colon and std.mem.eql(u8, tree.tokenSlice(j), name)) return true;
+    }
+    j = body_first;
+    while (j < body_last) : (j += 1) {
+        if ((tags[j] == .keyword_var or tags[j] == .keyword_const) and tags[j + 1] == .identifier and
+            std.mem.eql(u8, tree.tokenSlice(j + 1), name)) return true;
+    }
+    return false;
+}
+
+/// End of the token range a call can reach the use from: the use itself, or —
+/// when a loop lies between `from` and the use — the end of the enclosing
+/// block (a later call comes back around on the next iteration).
+pub fn reachEnd(tree: *const Ast, from: Ast.TokenIndex, use: Ast.TokenIndex) Ast.TokenIndex {
+    const tags = tree.tokens.items(.tag);
+    const n: Ast.TokenIndex = @intCast(tags.len);
+    var has_loop = false;
+    var j = from;
+    while (j < use) : (j += 1) {
+        if (tags[j] == .keyword_while or tags[j] == .keyword_for) has_loop = true;
+    }
+    if (!has_loop) return use;
+    var d: i32 = 0;
+    j = from;
+    while (j < n) : (j += 1) {
+        if (tags[j] == .l_brace) d += 1 else if (tags[j] == .r_brace) {
+            d -= 1;
+            if (d < 0) break;
+        }
+    }
+    return j;
+}
+
+/// An assert fact about `key` holds at the use when its root is a plain
+/// function-local value, or when no call lies between the assert and the use.
+fn assertFactStable(o: *Oracle, cond: Ast.Node.Index, key: []const u8) bool {
+    const tree = o.tree;
+    const body = o.body_node orelse return false;
+    const dotted = std.mem.indexOfScalar(u8, key, '.') != null;
+    if (!dotted and nameIsFnLocal(tree, tree.firstToken(body), tree.lastToken(body), key)) return true;
+    const from = tree.lastToken(cond) + 1;
+    if (o.use_token < from) return true;
+    return !callInTokens(tree, from, reachEnd(tree, from, o.use_token));
 }
 
 /// Is the root of `name` (`n` for `n`, `self` for `self.items`) address-taken
@@ -855,7 +980,7 @@ fn nameEscapesInBody(o: *Oracle, name: []const u8) bool {
         }
         if (tag != .identifier or !std.mem.eql(u8, tree.tokenSlice(i), root)) continue;
         if (defer_depth_end != null) return true;
-        if (i > first and tree.tokenTag(i - 1) == .ampersand) return true;
+        if (addressTakenAt(tree.tokens.items(.tag), first, i)) return true;
     }
     return false;
 }
@@ -1068,7 +1193,32 @@ fn collectRefinement(o: *Oracle, cond: Ast.Node.Index, out: *Refinement) void {
     if (!o.spend()) return;
     const tree = o.tree;
     const tag = tree.nodeTag(cond);
+    if (tag == .grouped_expression) {
+        collectRefinement(o, tree.nodeData(cond).node_and_token[0], out);
+        return;
+    }
+    if (tag == .bool_not) {
+        // `!A` true ⟺ A false: swap the arms of A's refinement.
+        var a: Refinement = .{};
+        collectRefinement(o, tree.nodeData(cond).node, &a);
+        mergeArm(&out.then_scalar, &out.then_scalar_min, a.else_scalar, a.else_scalar_min);
+        mergeArm(&out.else_scalar, &out.else_scalar_min, a.then_scalar, a.then_scalar_min);
+        mergeArm(&out.then_container, &out.then_container_min, a.else_container, a.else_container_min);
+        mergeArm(&out.else_container, &out.else_container_min, a.then_container, a.then_container_min);
+        return;
+    }
     if (tag == .bool_and) {
+        // `(A) and (B)` false ⟹ !A or !B: a bound only when both ELSE arms
+        // bound the same key (take the weaker).
+        {
+            const d = tree.nodeData(cond).node_and_node;
+            var a: Refinement = .{};
+            var b: Refinement = .{};
+            collectRefinement(o, d[0], &a);
+            collectRefinement(o, d[1], &b);
+            joinArm(&out.else_scalar, &out.else_scalar_min, a.else_scalar, a.else_scalar_min, b.else_scalar, b.else_scalar_min);
+            joinArm(&out.else_container, &out.else_container_min, a.else_container, a.else_container_min, b.else_container, b.else_container_min);
+        }
         // `(A) and (B)` true ⟹ both A and B ⟹ union of their THEN-refinements.
         const d = tree.nodeData(cond).node_and_node;
         var a: Refinement = .{};
@@ -1104,6 +1254,10 @@ fn collectRefinement(o: *Oracle, cond: Ast.Node.Index, out: *Refinement) void {
         var b: Refinement = .{};
         collectRefinement(o, d[0], &a);
         collectRefinement(o, d[1], &b);
+        // `(A) or (B)` true: a bound only when every disjunct bounds the same
+        // key (take the weaker).  `q or n > 0` bounds nothing.
+        joinArm(&out.then_scalar, &out.then_scalar_min, a.then_scalar, a.then_scalar_min, b.then_scalar, b.then_scalar_min);
+        joinArm(&out.then_container, &out.then_container_min, a.then_container, a.then_container_min, b.then_container, b.then_container_min);
         if (out.else_scalar == null) {
             if (a.else_scalar) |x| {
                 out.else_scalar = x;
@@ -1170,6 +1324,23 @@ fn collectRefinement(o: *Oracle, cond: Ast.Node.Index, out: *Refinement) void {
             }
         }
     }
+}
+
+/// Set an arm to `key >= min` unless it already holds a fact.
+fn mergeArm(dst: *?[]const u8, dst_min: *u64, key: ?[]const u8, min: u64) void {
+    if (dst.* != null) return;
+    const k = key orelse return;
+    dst.* = k;
+    dst_min.* = min;
+}
+
+/// Set an arm from a disjunction: both sides must bound the same key; the
+/// weaker bound holds.
+fn joinArm(dst: *?[]const u8, dst_min: *u64, a: ?[]const u8, a_min: u64, b: ?[]const u8, b_min: u64) void {
+    const ka = a orelse return;
+    const kb = b orelse return;
+    if (!std.mem.eql(u8, ka, kb)) return;
+    mergeArm(dst, dst_min, ka, @min(a_min, b_min));
 }
 
 /// `X + N` (either order) where N is an integer literal and X is provably
