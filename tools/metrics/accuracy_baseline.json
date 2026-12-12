@@ -2,17 +2,17 @@
   "corpus": [
     "test/fixtures"
   ],
-  "files": 38,
+  "files": 39,
   "labels": {
-    "expect": 63,
-    "expect_not": 97
+    "expect": 64,
+    "expect_not": 98
   },
   "overall": {
-    "tp": 61,
+    "tp": 62,
     "fp": 0,
     "fn": 2,
     "precision": 1.0,
-    "recall": 0.9683
+    "recall": 0.9688
   },
   "rules": {
     "aliased-heap-dupe": {
@@ -240,11 +240,11 @@
       "recall": 1.0
     },
     "tagged-union-payload-early-exit": {
-      "tp": 0,
+      "tp": 1,
       "fp": 0,
       "fn": 0,
-      "precision": null,
-      "recall": null
+      "precision": 1.0,
+      "recall": 1.0
     },
     "tagged-union-retag-with-old-payload-read": {
       "tp": 1,
@@ -334,6 +334,7 @@
       "slice-of-arena-into-heap\ttest/fixtures/slice_of_arena_into_heap.zig:29",
       "slice-of-arena-into-heap\ttest/fixtures/slice_of_arena_into_heap.zig:37",
       "stack-fallback-escape\ttest/fixtures/stack_fallback_escape.zig:26",
+      "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_payload_early_exit.zig:35",
       "tagged-union-retag-with-old-payload-read\ttest/fixtures/tagged_union_retag_with_old_payload_read.zig:20",
       "union-deinit-without-inert-reset\ttest/fixtures/union_deinit_without_inert_reset.zig:24",
       "unreleased-factory-handle\ttest/fixtures/unreleased_factory_handle.zig:18",
