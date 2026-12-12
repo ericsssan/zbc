@@ -59,7 +59,7 @@ _ = x;               // → heap-use-after-free
 ## Build integration
 
 ```sh
-zig fetch --save https://github.com/ericsssan/zbc/archive/refs/tags/v0.1.0.tar.gz
+zig fetch --save https://github.com/ericsssan/zbc/archive/refs/tags/v0.2.0.tar.gz
 ```
 
 ```zig
@@ -91,7 +91,7 @@ Exit 0 if clean, 1 if problems found.
 
 ## Rules
 
-45 rules in two families:
+113 rules (10 flow-analysis invariants, 103 pattern detectors) in two families:
 
 **Flow analysis** — must-not-escape / must-not-free-twice guarantees via
 per-fn CFG and abstract interpretation:
