@@ -60,7 +60,7 @@ neighbouring line, move the label in the same PR.
 
 ## The corpus
 
-**In repo (gated in CI):** `test/fixtures/`, 38 files. Each fixture
+**In repo (gated in CI):** `test/fixtures/`, 39 files. Each fixture
 reduces a real bun, ghostty, TigerBeetle or Zig bug to its shape (see
 `test/fixtures/README.md` for the PR behind each one), with fires-cases
 labeled `zbc-expect` and controls labeled `zbc-expect-not`. Pass other
