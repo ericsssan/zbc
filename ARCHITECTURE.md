@@ -1,6 +1,6 @@
 # zbc architecture
 
-zbc is a static analyzer for Zig.  Its 46 rules fall into two
+zbc is a static analyzer for Zig.  Its 113 rules (10 flow, 103 pattern) fall into two
 families distinguished by the analysis they require:
 
 1. **Flow analysis** — full per-fn control-flow graph and abstract
