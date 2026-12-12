@@ -128,8 +128,8 @@ fn checkBody(
 /// True iff `name` is declared `var <name>` inside `[first, last]`
 /// (a frame-local, not a container-level global), no `defer` /
 /// `errdefer` in the body mentions it, and its address is never
-/// taken (`&name`, or implicitly by a method call `name.m(...)`,
-/// whose `*Self` receiver is `&name`).  Then an early exit leaves the half-written
+/// taken (`&name`, or implicitly by a method call `name.m(...)` or
+/// `name.f.m(...)`, whose `*Self` receiver points into `name`).  Then an early exit leaves the half-written
 /// union in a dead frame slot that nothing reads.
 fn frameLocalUnobservedOnExit(
     tree: *const Ast,
@@ -151,12 +151,16 @@ fn frameLocalUnobservedOnExit(
                     return false;
             },
             .identifier => {
-                // `x.method(...)`: a `*Self` receiver takes `&x`
-                // implicitly, so the address may escape.  Treat any
-                // method call on `x` as an escape.
-                if (t + 3 <= last and tags[t + 1] == .period and tags[t + 2] == .identifier and
-                    tags[t + 3] == .l_paren and std.mem.eql(u8, tree.tokenSlice(t), name))
-                    return false;
+                // `x.method(...)` / `x.a.b.method(...)`: a `*Self`
+                // receiver takes `&x` (or `&x.a...`, a pointer into
+                // `x`) implicitly, so the address may escape (#60).
+                // Treat any method-call chain rooted at `x` as an escape.
+                if (std.mem.eql(u8, tree.tokenSlice(t), name)) {
+                    var k = t + 1;
+                    while (k + 2 <= last and tags[k] == .period and tags[k + 1] == .identifier) : (k += 2) {
+                        if (tags[k + 2] == .l_paren) return false;
+                    }
+                }
             },
             .keyword_defer, .keyword_errdefer => {
                 // Body: `{ ... }` block (after an optional `|err|`)
@@ -370,6 +374,43 @@ test "tagged-union-payload-early-exit: local var whose address escapes via a *Se
         \\    reg.p = x.self_();
         \\    errdefer reg.deinit();
         \\    x = .{ .zlib = try init() };
+        \\}
+        \\fn init() !*u32 { return error.Failed; }
+        \\
+    );
+}
+
+test "tagged-union-payload-early-exit: local var whose address escapes via a payload-field method fires (#60)" {
+    // `x.a.reg(reg)` takes `&x.a`, a pointer into `x`; `reg` keeps it
+    // and the errdefer reads it on the error path.
+    try testing.expectFires(check, R,
+        \\const A = struct {
+        \\    fn reg(a: *A, r: *Reg) void { r.p = a; }
+        \\};
+        \\const W = union(enum) { a: A, b: *u32 };
+        \\const Reg = struct {
+        \\    p: *A = undefined,
+        \\    fn deinit(r: *Reg) void { _ = r.p.*; }
+        \\};
+        \\fn f(reg: *Reg) !void {
+        \\    var x: W = .{ .a = .{} };
+        \\    x.a.reg(reg);
+        \\    errdefer reg.deinit();
+        \\    x = .{ .b = try init() };
+        \\}
+        \\fn init() !*u32 { return error.Failed; }
+        \\
+    );
+}
+
+test "tagged-union-payload-early-exit: field read without a call on a frame-local does not fire (#60)" {
+    try testing.expectNoFire(check,
+        \\const A = struct { n: u32 = 0 };
+        \\const W = union(enum) { a: A, b: *u32 };
+        \\fn f() !void {
+        \\    var x: W = .{ .a = .{} };
+        \\    _ = x.a.n;
+        \\    x = .{ .b = try init() };
         \\}
         \\fn init() !*u32 { return error.Failed; }
         \\
