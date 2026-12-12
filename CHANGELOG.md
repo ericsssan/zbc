@@ -32,4 +32,12 @@ Covers everything since the v0.1.3 release, including the commits under the unre
 - `index-minus-one-without-zero-guard`: `or`/negation, escape, non-local and binding gaps. ([#62](https://github.com/ericsssan/zbc/pull/62))
 - `tagged-union-payload-early-exit`: method chains through payload fields count as escapes. ([#64](https://github.com/ericsssan/zbc/pull/64))
 
+### Security
+
+Robustness fixes for crafted or unusual input (see Fixed):
+
+- Undefined behaviour in optimized builds from a write through a `*const` state in `originOfInit`. ([#39](https://github.com/ericsssan/zbc/pull/39))
+- Endless mutual recursion in `summaryByMethodCrossFile`, a denial of service. ([#38](https://github.com/ericsssan/zbc/pull/38))
+- Panic from indexing the local tree with a cross-file token index. ([#37](https://github.com/ericsssan/zbc/pull/37))
+
 [0.2.0]: https://github.com/ericsssan/zbc/compare/v0.1.3...v0.2.0
