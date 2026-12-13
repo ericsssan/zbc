@@ -58,6 +58,8 @@ _ = x;               // → heap-use-after-free
 
 ## Build integration
 
+Requires Zig 0.17.0.
+
 ```sh
 zig fetch --save https://github.com/ericsssan/zbc/archive/refs/tags/v0.2.0.tar.gz
 ```
