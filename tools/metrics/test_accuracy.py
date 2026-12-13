@@ -267,6 +267,48 @@ class Compare(unittest.TestCase):
         self.assertEqual(lost, ["rule-a\tx.zig:2"])
 
 
+def text_report(lines, expect, found):
+    """One file x.zig whose line n holds lines[n] (others blank)."""
+    n = max(lines)
+    text = "\n".join(lines.get(i, "") for i in range(1, n + 1))
+    return acc.score({"x.zig": (expect, set(), found)}, {"x.zig": text})
+
+
+class CompareLineText(unittest.TestCase):
+    # Issue #59: a label removed at one end and added at the other can
+    # look like a uniform shift; the label line's text tells them apart.
+
+    def test_remove_plus_add_cannot_hide_a_lost_tp(self):
+        # Base TP@10, FN@20; head deletes the caught label at 10, now
+        # catches 20, and adds an uncaught label at 30.
+        base = text_report({10: "a();", 20: "b();"},
+                           {("rule-a", 10), ("rule-a", 20)}, {("rule-a", 10)})
+        cur = text_report({20: "b();", 30: "c();"},
+                          {("rule-a", 20), ("rule-a", 30)}, {("rule-a", 20)})
+        lost, _ = acc.compare(cur, base)
+        self.assertEqual(lost, ["rule-a\tx.zig:10"])
+
+    def test_remove_plus_add_is_no_false_alarm(self):
+        # Base FN@10, TP@20; head drops 10 and adds an uncaught label at
+        # 30.  Line 20 is still caught.
+        base = text_report({10: "a();", 20: "b();"},
+                           {("rule-a", 10), ("rule-a", 20)}, {("rule-a", 20)})
+        cur = text_report({20: "b();", 30: "c();"},
+                          {("rule-a", 20), ("rule-a", 30)}, {("rule-a", 20)})
+        lost, _ = acc.compare(cur, base)
+        self.assertEqual(lost, [])
+
+    def test_real_overlapping_shift_still_matches(self):
+        # Two lines inserted above dense labels: old 3 and new 3 overlap.
+        base = text_report({1: "a();", 2: "b();", 3: "c();"},
+                           {("rule-a", 1), ("rule-a", 2), ("rule-a", 3)},
+                           {("rule-a", 1), ("rule-a", 2)})
+        cur = text_report({3: "a();", 4: "b();", 5: "c();"},
+                          {("rule-a", 3), ("rule-a", 4), ("rule-a", 5)},
+                          {("rule-a", 3), ("rule-a", 4)})
+        self.assertEqual(acc.compare(cur, base), ([], []))
+
+
 class CompareBaselines(unittest.TestCase):
     """The CI guard that compares a PR's checked-in baseline with the base
     branch's, so weakening a rule and re-baselining in one PR still fails."""

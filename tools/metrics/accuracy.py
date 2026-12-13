@@ -336,8 +336,17 @@ def item_order(k):
     return rule, path, int(line)
 
 
-def score(per_file):
+def line_hash(text):
+    """A short fingerprint of a label line, ignoring surrounding space."""
+    return hashlib.sha256(text.strip().encode()).hexdigest()[:12]
+
+
+def score(per_file, texts=None):
     """per_file: {path: (expect, expect_not, found[, closed])} -> report.
+
+    texts: optional {path: file text}; when given, the report's
+    `label_lines` maps each TP/FN key to a hash of its line's text, which
+    `moved_tps` uses to tell a real line shift from a remove-plus-add.
 
     In a closed-world file (the default) every finding without a matching
     `expect` label is a false positive.  In an open-world file (the
@@ -375,6 +384,13 @@ def score(per_file):
         c = rules[r]
         out_rules[r] = {**c, "precision": ratio(c["tp"], c["tp"] + c["fp"]),
                         "recall": ratio(c["tp"], c["tp"] + c["fn"])}
+    label_lines = {}
+    for path, text in (texts or {}).items():
+        src = text.split("\n")
+        for k in items["tp"] + items["fn"]:
+            p, ln = k.split("\t", 1)[1].rsplit(":", 1)
+            if p == path and int(ln) <= len(src):
+                label_lines[k] = line_hash(src[int(ln) - 1])
     tp = sum(c["tp"] for c in rules.values())
     fp = sum(c["fp"] for c in rules.values())
     fn = sum(c["fn"] for c in rules.values())
@@ -388,6 +404,7 @@ def score(per_file):
                     "precision": ratio(tp, tp + fp), "recall": ratio(tp, tp + fn)},
         "rules": out_rules,
         "items": items,
+        **({"label_lines": label_lines} if texts is not None else {}),
     }
 
 
@@ -474,7 +491,19 @@ def moved_tps(report, base):
     label now: a TP is lost only if that label is no longer caught.  Any
     other difference (a label added, removed or moved on its own) falls
     back to the exact line, so a moved TP then reads as lost.  Matching by
-    order alone would let a new caught label hide a lost one."""
+    order alone would let a new caught label hide a lost one.
+
+    Labels alone can't tell a shift from a label removed at one end and
+    added at the other (TP@10, FN@20 -> TP@20, FN@30), so when both
+    reports carry `label_lines` a shift also needs every paired label
+    line's text to match; otherwise matching is by exact line."""
+    old_txt, cur_txt = base.get("label_lines"), report.get("label_lines")
+
+    def same_text(w, n):
+        if old_txt is None or cur_txt is None:
+            return True
+        a, b = old_txt.get(w[2]), cur_txt.get(n[2])
+        return a is not None and a == b
     def by_group(r):
         g = defaultdict(list)
         for kind in ("tp", "fn"):
@@ -487,7 +516,8 @@ def moved_tps(report, base):
     for rp, was in old.items():
         now = cur.get(rp, [])
         shifts = {n[0] - w[0] for w, n in zip(was, now)}
-        if len(now) == len(was) and len(shifts) == 1:
+        if (len(now) == len(was) and len(shifts) == 1
+                and all(same_text(w, n) for w, n in zip(was, now))):
             for (_, was_tp, k_old), (_, is_tp, k_new) in zip(was, now):
                 if was_tp and not is_tp:
                     lost.append(k_old)
@@ -662,7 +692,8 @@ def main():
         sys.exit(2)
 
     report = score({e["name"]: (e["expect"], e["expect_not"], found[e["name"]],
-                                e["closed"]) for e in entries})
+                                e["closed"]) for e in entries},
+                   {e["name"]: read_text(e["path"], e["name"]) for e in entries})
 
     if args.json:
         with open(args.json, "w") as fh:

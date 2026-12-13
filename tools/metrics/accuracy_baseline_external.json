@@ -74,5 +74,13 @@
     "unlabeled": [
       "index-minus-one-without-zero-guard\tziglang/zig@dba1bf935390/lib/std/zig/system.zig:324"
     ]
+  },
+  "label_lines": {
+    "stack-fallback-escape\tghostty-org/ghostty@dd06d8a13b39/src/termio/shell_integration.zig:356": "4553ba09f39d",
+    "defer-and-errdefer-free-overlap\tghostty-org/ghostty@5d19b24776aa/src/font/Atlas.zig:297": "5a87886b21a8",
+    "sentinel-strip-free-size-mismatch\tghostty-org/ghostty@230014a536af/src/main_c.zig:132": "2c272cd09291",
+    "duplicate-errdefer\ttigerbeetle/tigerbeetle@d6eff0f84b76/src/tigerbeetle/main.zig:202": "03937531f0aa",
+    "deinit-order-violates-construction-dep\ttigerbeetle/tigerbeetle@b771d8b57c22/src/lsm/manifest_log_fuzz.zig:517": "231c55b154be",
+    "borrowed-slice-into-stack-buffer-returned\tziglang/zig@dba1bf935390/lib/std/zig/system.zig:224": "94f07ba8b448"
   }
 }
