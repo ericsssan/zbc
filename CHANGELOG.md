@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. Versions follow [Semantic Versioning](https://semver.org/) (0.x: minor versions may break).
 
+## [Unreleased]
+
+### Fixed
+
+- `build.zig.zon` `minimum_zig_version` is now `0.17.0`, matching the documented requirement ([#68](https://github.com/ericsssan/zbc/issues/68)). Index-minus-one and related assert-fact rules: an indirect call (`fp.*()`, `fns[i]()`, `(f)()`) now drops facts on globals and field paths, a `fn (...)` parameter type no longer hides the earlier parameters from the locality check, and the cross-rule precision change from #62 is covered by tests ([#63](https://github.com/ericsssan/zbc/issues/63)).
+
 ## [0.2.0] - 2026-12-13
 
 Covers everything since the v0.1.3 release, including the commits under the unreleased `v0.1.4` tag.

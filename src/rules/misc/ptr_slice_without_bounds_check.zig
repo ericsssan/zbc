@@ -227,3 +227,30 @@ test "ptr-slice-without-bounds-check: guard for smaller N does NOT suppress larg
         \\
     );
 }
+
+test "ptr-slice-without-bounds-check: #63 dotted assert fact dropped by a call" {
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\fn decode(self: *Foo) u21 {
+        \\    std.debug.assert(self.bytes.len >= 4);
+        \\    log();
+        \\    const w = self.bytes.ptr[0..4];
+        \\    _ = w;
+        \\    return 0;
+        \\}
+        \\
+    );
+}
+
+test "ptr-slice-without-bounds-check: #63 dotted assert fact without a call is silent" {
+    try testing.expectNoFire(check,
+        \\const std = @import("std");
+        \\fn decode(self: *Foo) u21 {
+        \\    std.debug.assert(self.bytes.len >= 4);
+        \\    const w = self.bytes.ptr[0..4];
+        \\    _ = w;
+        \\    return 0;
+        \\}
+        \\
+    );
+}

@@ -960,3 +960,59 @@ test "nonzero: a switch that reassigns the scalar drops its fact afterward" {
         \\
     , "i", "buf"));
 }
+
+// ── #63: refinement of !, or (then arm) and and (else arm) ────────────────
+
+test "refine: if (!(n == 0)) proves n nonzero in the then arm" {
+    try std.testing.expect(try proveAt(
+        \\fn f(n: usize, buf: []const u8) u8 {
+        \\    if (!(n == 0)) return buf[n - 1];
+        \\    return 0;
+        \\}
+        \\
+    , "n", "buf"));
+}
+
+test "refine: if (!(n > 0)) does not prove n in the then arm" {
+    try std.testing.expect(!try proveAt(
+        \\fn f(n: usize, buf: []const u8) u8 {
+        \\    if (!(n > 0)) return buf[n - 1];
+        \\    return 0;
+        \\}
+        \\
+    , "n", "buf"));
+}
+
+test "refine: or then arm needs every disjunct to bound n" {
+    try std.testing.expect(try proveAt(
+        \\fn f(n: usize, buf: []const u8) u8 {
+        \\    if (n > 1 or n != 0) return buf[n - 1];
+        \\    return 0;
+        \\}
+        \\
+    , "n", "buf"));
+    try std.testing.expect(!try proveAt(
+        \\fn f(n: usize, q: bool, buf: []const u8) u8 {
+        \\    if (q or n > 0) return buf[n - 1];
+        \\    return 0;
+        \\}
+        \\
+    , "n", "buf"));
+}
+
+test "refine: and else arm needs both conjuncts to bound n" {
+    try std.testing.expect(try proveAt(
+        \\fn f(n: usize, buf: []const u8) u8 {
+        \\    if (n == 0 and n < 1) return 0;
+        \\    return buf[n - 1];
+        \\}
+        \\
+    , "n", "buf"));
+    try std.testing.expect(!try proveAt(
+        \\fn f(n: usize, q: bool, buf: []const u8) u8 {
+        \\    if (n == 0 and q) return 0;
+        \\    return buf[n - 1];
+        \\}
+        \\
+    , "n", "buf"));
+}

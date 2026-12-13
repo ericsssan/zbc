@@ -885,7 +885,8 @@ pub fn addressTakenAt(tags: []const std.zig.Token.Tag, first: Ast.TokenIndex, i:
     return j > first and tags[j - 1] == .ampersand;
 }
 
-/// Is there a call (`name(` or `@call(`) in the token range [from, to)?
+/// Is there a call (`name(`, `@call(`, or an indirect `x.*(`, `x.?(`, `a[i](`, `(f)(`)
+/// in the token range [from, to)?
 /// A nested `fn name(` declaration is not a call; `assert(` cannot write.
 pub fn callInTokens(tree: *const Ast, from: Ast.TokenIndex, to: Ast.TokenIndex) bool {
     const tags = tree.tokens.items(.tag);
@@ -899,6 +900,8 @@ pub fn callInTokens(tree: *const Ast, from: Ast.TokenIndex, to: Ast.TokenIndex) 
                 return true;
             },
             .builtin => if (std.mem.eql(u8, tree.tokenSlice(j), "@call")) return true,
+            // Indirect calls: `fp.*()`, `fp.?()`, `fns[i]()`, `(f)()`, `g()()`.
+            .period_asterisk, .question_mark, .r_bracket, .r_paren => return true,
             else => {},
         }
     }
@@ -912,7 +915,8 @@ pub fn nameIsFnLocal(tree: *const Ast, body_first: Ast.TokenIndex, body_last: As
     var j = body_first;
     while (j > 0) {
         j -= 1;
-        if (tags[j] == .keyword_fn) break;
+        // Stop at `fn name`, not at a `fn (...)` type inside a parameter.
+        if (tags[j] == .keyword_fn and tags[j + 1] == .identifier) break;
         if (tags[j] == .identifier and tags[j + 1] == .colon and std.mem.eql(u8, tree.tokenSlice(j), name)) return true;
     }
     j = body_first;

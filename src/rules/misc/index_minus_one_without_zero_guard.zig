@@ -3300,3 +3300,100 @@ test "index-minus-one-without-zero-guard: #61 if (!(n > 0)) fires" {
     );
 }
 
+
+test "index-minus-one-without-zero-guard: #63 global assert fact dropped by an indirect call" {
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\var gn: usize = 1;
+        \\fn f(buf: []const u8, fp: *const fn () void) u8 {
+        \\    std.debug.assert(gn > 0);
+        \\    fp.*();
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\var gn: usize = 1;
+        \\fn f(buf: []const u8, fns: []const *const fn () void) u8 {
+        \\    std.debug.assert(gn > 0);
+        \\    fns[0]();
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\var gn: usize = 1;
+        \\fn f(buf: []const u8, g: *const fn () void) u8 {
+        \\    std.debug.assert(gn > 0);
+        \\    (g)();
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #63 local assert fact survives an indirect call" {
+    try testing.expectNoFire(check,
+        \\const std = @import("std");
+        \\fn f(buf: []const u8, n: usize, fp: *const fn () void) u8 {
+        \\    std.debug.assert(n > 0);
+        \\    fp.*();
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #63 global assert fact dropped by an optional fn pointer call" {
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\var gn: usize = 1;
+        \\fn f(buf: []const u8, fp: ?*const fn () void) u8 {
+        \\    std.debug.assert(gn > 0);
+        \\    fp.?();
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\var gn: usize = 1;
+        \\fn f(buf: []const u8, fns: []const ?*const fn () void) u8 {
+        \\    std.debug.assert(gn > 0);
+        \\    fns[0].?();
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\var gn: usize = 1;
+        \\fn f(buf: []const u8, x: *const ?*const fn () void) u8 {
+        \\    std.debug.assert(gn > 0);
+        \\    x.*.?();
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #63 parameter before a fn-type parameter is local" {
+    try testing.expectNoFire(check,
+        \\const assert = @import("std").debug.assert;
+        \\fn f(n: usize, cb: *const fn () void, buf: []const u8) u8 {
+        \\    assert(n > 0);
+        \\    cb();
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+    try testing.expectFires(check, R,
+        \\fn f(n: usize, cb: *const fn () void, buf: []const u8) u8 {
+        \\    cb();
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
