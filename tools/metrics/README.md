@@ -114,7 +114,15 @@ summary.
 The JSON report (`--json`, same shape as the baseline) has the overall
 and per-rule counts, precision and recall, and every finding sorted into
 `tp`, `fn`, `fp_known`, `fp_unlabeled` and `unlabeled` as
-`rule<TAB>file:line`.
+`rule<TAB>file:line`. `label_lines` maps each `tp` and `fn` key to a
+12-hex sha256 of its label line and the line on each side (whitespace
+trimmed); the gate uses it to check line shifts. A normal run also
+fails (exit 1, after printing the numbers) if a label present in both
+the baseline and the live report has a different hash there: the label
+line or a neighbour changed, or the hash was edited by hand. Rerun with
+`--update-baseline`. Only keys on both sides are compared, so a
+label that is only added or removed doesn't trip it; a shift that lands
+a label on another label's old line can.
 
 **Harness errors are not zero findings.** zbc crashing, running past
 `--timeout` (default 300 s), printing `cannot analyze`, or producing no
@@ -125,7 +133,8 @@ a file with syntax errors without saying so (#42). Use the Zig that zbc is
 built with (0.17.0, or pass `--zig`): the grammar differs between
 releases.
 
-Exit codes: `0` no recall drop, `1` recall dropped, `2` harness error.
+Exit codes: `0` no recall drop, `1` recall dropped or a stale
+label hash, `2` harness error.
 
 ## The gate, and why
 
@@ -140,9 +149,14 @@ same rule still fails. Lines move when a fixture is edited above a
 label. Labels are matched per rule and file: when that rule's
 `zbc-expect` labels in the file differ from the baseline's only by a
 uniform shift (the same number of labels, every one moved by the same
-line offset), the k-th label then is matched with the k-th label now.
-Any other difference (a label added, removed, or moved by its own
-offset) falls back to matching by exact line, so a TP whose line
+line offset) **and** each paired label line's hash (`label_lines`) is
+unchanged and distinct within the group, the k-th label then is matched
+with the k-th label now. The hash check stops a label removed at one end
+and added at the other from passing as a shift (#59). If the baseline
+has hashes and the report doesn't, no shift is accepted. Editing a label
+line or its neighbours during a real shift also falls back to exact
+matching: re-baseline in that case. Any other difference (a label
+added, removed, or moved by its own offset) falls back to matching by exact line, so a TP whose line
 changed reads as lost. Order alone isn't enough: a new caught label
 could otherwise stand in for a lost one.
 

@@ -336,8 +336,21 @@ def item_order(k):
     return rule, path, int(line)
 
 
-def score(per_file):
+def line_hash(src, i):
+    """A short fingerprint of label line src[i] and the line on each side
+    (surrounding space ignored), so two identical label lines in
+    different places usually hash apart."""
+    ctx = [src[j].strip() if 0 <= j < len(src) else "" for j in (i - 1, i, i + 1)]
+    return hashlib.sha256("\n".join(ctx).encode()).hexdigest()[:12]
+
+
+def score(per_file, texts=None):
     """per_file: {path: (expect, expect_not, found[, closed])} -> report.
+
+    texts: optional {path: file text}; when given, the report's
+    `label_lines` maps each TP/FN key to a hash of its line's text and
+    the line on each side, which
+    `moved_tps` uses to tell a real line shift from a remove-plus-add.
 
     In a closed-world file (the default) every finding without a matching
     `expect` label is a false positive.  In an open-world file (the
@@ -375,6 +388,13 @@ def score(per_file):
         c = rules[r]
         out_rules[r] = {**c, "precision": ratio(c["tp"], c["tp"] + c["fp"]),
                         "recall": ratio(c["tp"], c["tp"] + c["fn"])}
+    label_lines = {}
+    for path, text in (texts or {}).items():
+        src = text.split("\n")
+        for k in items["tp"] + items["fn"]:
+            p, ln = k.split("\t", 1)[1].rsplit(":", 1)
+            if p == path and int(ln) <= len(src):
+                label_lines[k] = line_hash(src, int(ln) - 1)
     tp = sum(c["tp"] for c in rules.values())
     fp = sum(c["fp"] for c in rules.values())
     fn = sum(c["fn"] for c in rules.values())
@@ -388,6 +408,7 @@ def score(per_file):
                     "precision": ratio(tp, tp + fp), "recall": ratio(tp, tp + fn)},
         "rules": out_rules,
         "items": items,
+        **({"label_lines": label_lines} if texts is not None else {}),
     }
 
 
@@ -474,7 +495,26 @@ def moved_tps(report, base):
     label now: a TP is lost only if that label is no longer caught.  Any
     other difference (a label added, removed or moved on its own) falls
     back to the exact line, so a moved TP then reads as lost.  Matching by
-    order alone would let a new caught label hide a lost one."""
+    order alone would let a new caught label hide a lost one.
+
+    Labels alone can't tell a shift from a label removed at one end and
+    added at the other (TP@10, FN@20 -> TP@20, FN@30), so when both
+    reports carry `label_lines` a shift also needs every paired label
+    line's hash to match and the group's hashes to be distinct; otherwise
+    matching is by exact line.  If the base has `label_lines` and the
+    report doesn't, no shift is accepted (fail closed); only when the base
+    has none (an older baseline) is the label-only rule used."""
+    old_txt, cur_txt = base.get("label_lines"), report.get("label_lines")
+
+    def text_moved(was, now):
+        if old_txt is None:
+            return True
+        if cur_txt is None:
+            return False
+        hs = [old_txt.get(w[2]) for w in was]
+        if None in hs or len(set(hs)) != len(hs):
+            return False
+        return all(h == cur_txt.get(n[2]) for h, n in zip(hs, now))
     def by_group(r):
         g = defaultdict(list)
         for kind in ("tp", "fn"):
@@ -487,7 +527,8 @@ def moved_tps(report, base):
     for rp, was in old.items():
         now = cur.get(rp, [])
         shifts = {n[0] - w[0] for w, n in zip(was, now)}
-        if len(now) == len(was) and len(shifts) == 1:
+        if (len(now) == len(was) and len(shifts) == 1
+                and text_moved(was, now)):
             for (_, was_tp, k_old), (_, is_tp, k_new) in zip(was, now):
                 if was_tp and not is_tp:
                     lost.append(k_old)
@@ -496,6 +537,15 @@ def moved_tps(report, base):
         else:
             lost += [k for _, was_tp, k in was if was_tp and k not in cur_tp]
     return sorted(lost, key=item_order), moved
+
+
+def stale_label_lines(report, base):
+    """Keys in both the baseline's and the report's `label_lines` whose
+    hashes differ: a stale or hand-edited hash.  Added, removed or moved
+    labels have keys on one side only and don't count."""
+    old, cur = base.get("label_lines") or {}, report.get("label_lines") or {}
+    return sorted((k for k in old.keys() & cur.keys() if old[k] != cur[k]),
+                  key=item_order)
 
 
 def compare(report, base):
@@ -662,7 +712,8 @@ def main():
         sys.exit(2)
 
     report = score({e["name"]: (e["expect"], e["expect_not"], found[e["name"]],
-                                e["closed"]) for e in entries})
+                                e["closed"]) for e in entries},
+                   {e["name"]: read_text(e["path"], e["name"]) for e in entries})
 
     if args.json:
         with open(args.json, "w") as fh:
@@ -710,11 +761,21 @@ def main():
         with open(summary, "a") as fh:
             fh.write(markdown_summary(report, base, lost, dropped))
 
+    stale = stale_label_lines(report, base)
+    if stale:
+        print(f"\n✗ {len(stale)} label hash(es) in "
+              f"{os.path.relpath(args.baseline, REPO)} differ from this run for "
+              "the same label (a label line or its neighbour changed, or the "
+              "hash was edited by hand); rerun with --update-baseline")
+        for k in stale[:10]:
+            print(f"    {k.replace(chr(9), '  ')}")
     if lost or dropped:
         print(f"\n✗ recall dropped against {os.path.relpath(args.baseline, REPO)}"
               + (f" (rules: {', '.join(dropped)})" if dropped else ""))
         print("  If this is intended (e.g. a label was wrong), say why in the PR "
               "and rerun with --update-baseline.")
+        sys.exit(1)
+    if stale:
         sys.exit(1)
     if report["rules"] != base["rules"] or report["items"] != base["items"]:
         print("\n✓ no recall drop; the numbers differ from the baseline, so "
