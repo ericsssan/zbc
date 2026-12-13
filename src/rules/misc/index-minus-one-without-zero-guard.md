@@ -51,6 +51,10 @@ For a global, a field path (`self.n`), or a local whose address is taken
 subscript drops the guard: the callee may write the value.  A call inside
 the guard's own exit (`if (gn == 0) return foo();`) does not count, and in
 a loop a call after the subscript drops the guard for the next pass.
+The rest of the guard's condition and its `else` arm do count
+(`if (gn == 0 or bump()) return 0;`).  A call in a `defer` between the
+guard and the subscript also drops the guard, even though it runs later
+(a known false positive).
 
 ```zig
 var gn: usize = 1;
