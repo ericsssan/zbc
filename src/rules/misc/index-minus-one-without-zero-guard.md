@@ -42,9 +42,11 @@ std.debug.assert(sp >= 2); // or assert(sp > 0) / assert(sp != 0)
 sp -= 1;                   // sp >= 1 still holds
 stack[sp - 1] += stack[sp];
 
-if (n == 0) return;        // also unreachable / continue / break
-_ = buf[n - 1];
+if (n == 0) return;        // also unreachable, a plain break or continue out of a loop,
+_ = buf[n - 1];            // or break :label to a loop label (not break :label out of a labelled block)
 ```
+
+An empty-body `if (n == 0) {}` is not a guard.
 
 For a global, a field path (`self.n`), or a local whose address is taken
 (`&n`) anywhere in the function, any call between the guard and the
