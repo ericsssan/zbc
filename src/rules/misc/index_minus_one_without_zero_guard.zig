@@ -1609,6 +1609,8 @@ fn guardExitArm(tags: []const std.zig.Token.Tag, k: Ast.TokenIndex, t: Ast.Token
                 if (depth == 0 and tags[first] == .l_brace) return .{ .first = first, .last = i };
             },
             .semicolon => if (depth == 0) return .{ .first = first, .last = i },
+            // `if (gn == 0) return 0 else bump();`: the else arm is not exit.
+            .keyword_else => if (depth == 0) return .{ .first = first, .last = i - 1 },
             else => {},
         }
     }
@@ -3497,6 +3499,32 @@ test "index-minus-one-without-zero-guard: #70 escaped local guard dropped by a c
 }
 
 test "index-minus-one-without-zero-guard: #70 call inside the guard's own exit keeps the guard" {
+    try testing.expectFires(check, R,
+        \\var gn: usize = 1;
+        \\fn bump() u8 {
+        \\    gn = 0;
+        \\    return 0;
+        \\}
+        \\fn f(buf: []const u8) u8 {
+        \\    if (gn == 0) return 0 else _ = bump();
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+    try testing.expectFires(check, R,
+        \\var gn: usize = 1;
+        \\fn bump() u8 {
+        \\    gn = 0;
+        \\    return 0;
+        \\}
+        \\fn f(buf: []const u8) u8 {
+        \\    if (gn == 0) return 0 else {
+        \\        _ = bump();
+        \\    }
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
     try testing.expectFires(check, R,
         \\var gn: usize = 1;
         \\fn bump() void {
