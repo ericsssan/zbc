@@ -17,16 +17,23 @@ commit() { # commit <msg> [baseline-content]
   git commit -q --allow-empty -m "$1"; git rev-parse HEAD
 }
 run() { # run <name> <expect-found> <expect-sha> <event> [before]
+  # expect-found "error" means the script must exit non-zero and write
+  # no found= line; otherwise it must exit 0.
   local name=$1 found=$2 sha=$3; shift 3
   : > "$tmp/out"; rm -f "$tmp/base_baseline.json"
-  GITHUB_OUTPUT=$tmp/out RUNNER_TEMP=$tmp bash "$script" "$@" > "$tmp/log" 2>&1 || true
-  local got_found got_sha
+  local status=0
+  GITHUB_OUTPUT=$tmp/out RUNNER_TEMP=$tmp bash "$script" "$@" > "$tmp/log" 2>&1 || status=$?
+  local got_found got_sha want_status=0
   got_found=$(sed -n 's/^found=//p' "$tmp/out"); got_sha=$(sed -n 's/^sha=//p' "$tmp/out")
-  if [ "$got_found" = "$found" ] && [ "$got_sha" = "$sha" ] \
-     && { [ "$found" = false ] || [ "$(cat "$tmp/base_baseline.json")" = "$(git show "$sha:$f")" ]; }; then
+  if [ "$found" = error ]; then want_status=fail; found=; fi
+  local status_ok=false
+  if [ "$want_status" = fail ]; then [ "$status" -ne 0 ] && status_ok=true
+  else [ "$status" -eq 0 ] && status_ok=true; fi
+  if [ "$status_ok" = true ] && [ "$got_found" = "$found" ] && [ "$got_sha" = "$sha" ] \
+     && { [ "$found" != true ] || [ "$(cat "$tmp/base_baseline.json")" = "$(git show "$sha:$f")" ]; }; then
     echo "ok   $name"
   else
-    echo "FAIL $name: found=$got_found sha=$got_sha, want found=$found sha=$sha"; sed 's/^/     /' "$tmp/log"; fail=1
+    echo "FAIL $name: exit=$status found=$got_found sha=$got_sha, want exit=$want_status found=$found sha=$sha"; sed 's/^/     /' "$tmp/log"; fail=1
   fi
 }
 
@@ -72,5 +79,10 @@ run "zero before -> HEAD^" true "$r2" push 0000000000000000000000000000000000000
 run "empty before -> skip" false "" push ""
 git checkout -q -b nobase "$c0"; commit n1 >/dev/null
 run "base has no baseline -> skip" false "" push "$c0"
+
+# PR whose merge commit has no first parent (shallow checkout): fail
+# closed, not skip.
+git checkout -q --orphan root; git rm -rfq . 2>/dev/null || true; commit root >/dev/null
+run "pull_request without HEAD^1 -> error" error "" pull_request
 
 exit $fail
