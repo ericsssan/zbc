@@ -3538,7 +3538,7 @@ test "index-minus-one-without-zero-guard: #70 call earlier in the use's statemen
         \\    return 0;
         \\}
         \\fn f(buf: []const u8) u8 {
-        \\    if (gn < 1) return 0;
+        \\    if (0 == gn) return 0;
         \\    return bump() +% buf[gn - 1];
         \\}
         \\
@@ -3549,7 +3549,7 @@ test "index-minus-one-without-zero-guard: #70 call earlier in the use's statemen
         \\    return 0;
         \\}
         \\fn f(buf: []const u8) u8 {
-        \\    if (gn < 1) return 0;
+        \\    if (0 == gn) return 0;
         \\    return buf[gn - 1] +% bump();
         \\}
         \\
@@ -3563,7 +3563,7 @@ test "index-minus-one-without-zero-guard: #70 call after the use in a loop drops
         \\    gn = 0;
         \\}
         \\fn f(buf: []const u8) u8 {
-        \\    if (gn < 1) return 0;
+        \\    if (0 == gn) return 0;
         \\    var s: u8 = 0;
         \\    var i: usize = 0;
         \\    while (i < 3) : (i += 1) {
@@ -3577,7 +3577,7 @@ test "index-minus-one-without-zero-guard: #70 call after the use in a loop drops
     try testing.expectNoFire(check,
         \\var gn: usize = 1;
         \\fn f(buf: []const u8) u8 {
-        \\    if (gn < 1) return 0;
+        \\    if (0 == gn) return 0;
         \\    var s: u8 = 0;
         \\    var i: usize = 0;
         \\    while (i < 3) : (i += 1) {
