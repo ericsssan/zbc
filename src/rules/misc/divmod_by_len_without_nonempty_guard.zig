@@ -273,3 +273,26 @@ test "divmod-by-len: multiply by len does not fire" {
         \\
     );
 }
+
+test "divmod-by-len: #63 dotted assert fact dropped by a call" {
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\fn avg(self: *Foo, x: u32) u32 {
+        \\    std.debug.assert(self.items.len > 0);
+        \\    log();
+        \\    return x / self.items.len;
+        \\}
+        \\
+    );
+}
+
+test "divmod-by-len: #63 dotted assert fact without a call is silent" {
+    try testing.expectNoFire(check,
+        \\const std = @import("std");
+        \\fn avg(self: *Foo, x: u32) u32 {
+        \\    std.debug.assert(self.items.len > 0);
+        \\    return x / self.items.len;
+        \\}
+        \\
+    );
+}
