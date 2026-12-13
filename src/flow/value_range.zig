@@ -560,8 +560,26 @@ fn analyzeSeq(o: *Oracle, stmts: []const Ast.Node.Index, st: *State) error{OutOf
         const flow = try analyzeNode(o, s, st);
         if (flow.answer != null) return flow;
         if (flow.diverged) return flow;
+        dropNonLocalScalarAtCall(o, s, st);
     }
     return .{};
+}
+
+/// A call in statement `s` may write a non-local scalar target (a global, or
+/// a field reached through a pointer): forget any fact about it, whether it
+/// came from an `if` guard or an assert.
+fn dropNonLocalScalarAtCall(o: *Oracle, s: Ast.Node.Index, st: *State) void {
+    if (o.query != .nonzero_scalar) return;
+    const tree = o.tree;
+    const first = tree.firstToken(s);
+    const last = tree.lastToken(s);
+    if (!callInTokens(tree, first, last + 1)) return;
+    const dotted = std.mem.indexOfScalar(u8, o.target, '.') != null;
+    if (!dotted) {
+        const body = o.body_node orelse return st.forgetScalar(o.target);
+        if (nameIsFnLocal(tree, tree.firstToken(body), tree.lastToken(body), o.target)) return;
+    }
+    st.forgetScalar(o.target);
 }
 
 fn analyzeVarDecl(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!Flow {
@@ -909,22 +927,50 @@ pub fn callInTokens(tree: *const Ast, from: Ast.TokenIndex, to: Ast.TokenIndex) 
 }
 
 /// Is `name` a parameter of the function whose body starts at `body_first`
-/// (`name :` in the prototype), or declared with `var`/`const` in the body?
+/// (`name :` at the top level of the prototype's parameter list), or declared
+/// with `var`/`const` in the body — and is its address never taken (`&name`)
+/// in the body?  An escaped local can be written by any later call.
 pub fn nameIsFnLocal(tree: *const Ast, body_first: Ast.TokenIndex, body_last: Ast.TokenIndex, name: []const u8) bool {
     const tags = tree.tokens.items(.tag);
+    var found = false;
     var j = body_first;
     while (j > 0) {
         j -= 1;
         // Stop at `fn name`, not at a `fn (...)` type inside a parameter.
         if (tags[j] == .keyword_fn and tags[j + 1] == .identifier) break;
-        if (tags[j] == .identifier and tags[j + 1] == .colon and std.mem.eql(u8, tree.tokenSlice(j), name)) return true;
+    }
+    if (tags[j] == .keyword_fn and j + 2 < body_first and tags[j + 2] == .l_paren) {
+        // Only names at paren depth 1: `gn` in `cb: *const fn (gn: usize) void`
+        // names a fn-type parameter, not one of ours.
+        var depth: u32 = 0;
+        var k = j + 2;
+        while (k + 1 < body_first) : (k += 1) {
+            switch (tags[k]) {
+                .l_paren => depth += 1,
+                .r_paren => {
+                    depth -= 1;
+                    if (depth == 0) break;
+                },
+                .identifier => if (depth == 1 and tags[k + 1] == .colon and
+                    std.mem.eql(u8, tree.tokenSlice(k), name)) {
+                    found = true;
+                },
+                else => {},
+            }
+        }
     }
     j = body_first;
-    while (j < body_last) : (j += 1) {
+    while (!found and j < body_last) : (j += 1) {
         if ((tags[j] == .keyword_var or tags[j] == .keyword_const) and tags[j + 1] == .identifier and
-            std.mem.eql(u8, tree.tokenSlice(j + 1), name)) return true;
+            std.mem.eql(u8, tree.tokenSlice(j + 1), name)) found = true;
     }
-    return false;
+    if (!found) return false;
+    j = body_first;
+    while (j <= body_last) : (j += 1) {
+        if (tags[j] == .identifier and std.mem.eql(u8, tree.tokenSlice(j), name) and
+            addressTakenAt(tags, body_first, j)) return false;
+    }
+    return true;
 }
 
 /// End of the token range a call can reach the use from: the use itself, or —

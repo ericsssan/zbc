@@ -304,7 +304,7 @@ fn checkBody(
             if (hasOrGuard(tags, tree, t, &.{idx_name})) continue;
             if (isInGuardedRange(guarded.items, t, &.{idx_name})) continue;
             if (hasAssertGuard(tags, tree, first, t, &.{idx_name})) continue;
-            if (hasEarlyReturnGuard(tags, tree, t, &.{idx_name})) continue;
+            if (hasEarlyReturnGuard(tags, tree, first, t, &.{idx_name})) continue;
             if (hasIncrementGuard(tags, tree, t, &.{idx_name})) continue;
             if (hasInitToOneGuard(tags, tree, first, t, &.{idx_name})) continue;
             // Sound value-range oracle: provably-nonzero index ⇒ `i - 1` cannot
@@ -342,7 +342,7 @@ fn checkBody(
             if (hasOrGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
             if (isInGuardedRange(guarded.items, t, &.{ outer_name, idx_name })) continue;
             if (hasAssertGuard(tags, tree, first, t, &.{ outer_name, idx_name })) continue;
-            if (hasEarlyReturnGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
+            if (hasEarlyReturnGuard(tags, tree, first, t, &.{ outer_name, idx_name })) continue;
             if (hasZeroAccessGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
             if (hasIncrementGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
             if (hasInitToOneGuard(tags, tree, first, t, &.{ outer_name, idx_name })) continue;
@@ -384,7 +384,7 @@ fn checkBody(
             if (hasOrGuard(tags, tree, t, &.{ recv_name, field_name, "len" })) continue;
             if (isInGuardedRange(guarded.items, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasAssertGuard(tags, tree, first, t, &.{ recv_name, field_name, "len" })) continue;
-            if (hasEarlyReturnGuard(tags, tree, t, &.{ recv_name, field_name, "len" })) continue;
+            if (hasEarlyReturnGuard(tags, tree, first, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasZeroAccessGuard(tags, tree, t, &.{ recv_name, field_name })) continue;
             // Value-range oracle: index is `recv.field.len`; a dominating proof
             // that container `recv.field` is non-empty makes `…len - 1` safe.
@@ -1550,10 +1550,29 @@ fn isAssignTok(tag: std.zig.Token.Tag) bool {
 fn hasEarlyReturnGuard(
     tags: []const std.zig.Token.Tag,
     tree: *const Ast,
+    body_first: Ast.TokenIndex,
     t: Ast.TokenIndex,
     guard_names: []const []const u8,
 ) bool {
-    if (t < 8) return false;
+    const k = earlyReturnGuardAt(tags, tree, t, guard_names) orelse return false;
+    // A non-local root (a global, or a field path) can be written by a call
+    // between the guard and the use.
+    const dotted = guard_names.len > 1;
+    if (dotted or !value_range.nameIsFnLocal(tree, body_first, t, guard_names[0])) {
+        if (value_range.callInTokens(tree, k, value_range.reachEnd(tree, k, t))) return false;
+    }
+    return true;
+}
+
+/// Token index of the `if` of an early-exit zero guard on `guard_names`
+/// before `t`, or null.
+fn earlyReturnGuardAt(
+    tags: []const std.zig.Token.Tag,
+    tree: *const Ast,
+    t: Ast.TokenIndex,
+    guard_names: []const []const u8,
+) ?Ast.TokenIndex {
+    if (t < 8) return null;
     const window: u32 = 45;
     const start: Ast.TokenIndex = if (t >= window) t - window else 0;
     var k: Ast.TokenIndex = t;
@@ -1574,7 +1593,7 @@ fn hasEarlyReturnGuard(
             if (hasExitWithin(tags, k + 6, k + 9, t)) {
                 const guard_id = tree.tokenSlice(k + 2);
                 for (guard_names) |gn| {
-                    if (std.mem.eql(u8, guard_id, gn)) return true;
+                    if (std.mem.eql(u8, guard_id, gn)) return k;
                 }
             }
         }
@@ -1600,7 +1619,7 @@ fn hasEarlyReturnGuard(
                     if (std.mem.eql(u8, outer_id, gn)) has_outer = true;
                     if (std.mem.eql(u8, inner_id, gn)) has_inner = true;
                 }
-                if (has_outer and has_inner) return true;
+                if (has_outer and has_inner) return k;
             }
         }
 
@@ -1629,7 +1648,7 @@ fn hasEarlyReturnGuard(
                         if (depth == 0) break;
                     }
                 }
-                if (depth == 0 and hasExitWithin(tags, j + 1, j + 4, t)) return true;
+                if (depth == 0 and hasExitWithin(tags, j + 1, j + 4, t)) return k;
             }
         }
 
@@ -1652,7 +1671,7 @@ fn hasEarlyReturnGuard(
                 for (guard_names) |gn| {
                     if (std.mem.eql(u8, guard_id, gn)) { matched = true; break; }
                 }
-                if (matched and hasExitWithin(tags, k + 8, k + 11, t)) return true;
+                if (matched and hasExitWithin(tags, k + 8, k + 11, t)) return k;
             }
         }
 
@@ -1695,7 +1714,7 @@ fn hasEarlyReturnGuard(
                             if (std.mem.eql(u8, outer_id, gn)) has_outer = true;
                             if (std.mem.eql(u8, inner_id, gn)) has_inner = true;
                         }
-                        if (has_outer and has_inner) return true;
+                        if (has_outer and has_inner) return k;
                     }
                     // Simple: or GUARD == 0 ) — ci+4 must be j2
                     if (ci + 4 == j2 and
@@ -1706,14 +1725,14 @@ fn hasEarlyReturnGuard(
                     {
                         const guard_id = tree.tokenSlice(ci + 1);
                         for (guard_names) |gn| {
-                            if (std.mem.eql(u8, guard_id, gn)) return true;
+                            if (std.mem.eql(u8, guard_id, gn)) return k;
                         }
                     }
                 }
             }
         }
     }
-    return false;
+    return null;
 }
 
 /// True when `OUTER . INNER - 1` appears within 80 tokens before the `[` at
@@ -3392,6 +3411,90 @@ test "index-minus-one-without-zero-guard: #63 parameter before a fn-type paramet
     try testing.expectFires(check, R,
         \\fn f(n: usize, cb: *const fn () void, buf: []const u8) u8 {
         \\    cb();
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #70 escaped local assert fact dropped by a call" {
+    try testing.expectFires(check, R,
+        \\const assert = @import("std").debug.assert;
+        \\var g_ptr: *usize = undefined;
+        \\fn reset() void {
+        \\    g_ptr.* = 0;
+        \\}
+        \\fn f(buf: []const u8) u8 {
+        \\    var n: usize = buf.len;
+        \\    g_ptr = &n;
+        \\    assert(n > 0);
+        \\    reset();
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+    try testing.expectNoFire(check,
+        \\const assert = @import("std").debug.assert;
+        \\fn reset() void {}
+        \\fn f(buf: []const u8) u8 {
+        \\    var n: usize = buf.len;
+        \\    n += 0;
+        \\    assert(n > 0);
+        \\    reset();
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #70 fn-type parameter name does not shadow a global" {
+    try testing.expectFires(check, R,
+        \\const assert = @import("std").debug.assert;
+        \\var gn: usize = 1;
+        \\fn f(cb: *const fn (gn: usize) void, buf: []const u8) u8 {
+        \\    assert(gn > 0);
+        \\    cb(0);
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+    try testing.expectNoFire(check,
+        \\const assert = @import("std").debug.assert;
+        \\fn f(cb: *const fn (x: usize) void, gn: usize, buf: []const u8) u8 {
+        \\    assert(gn > 0);
+        \\    cb(0);
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #70 global if-guard fact dropped by a call" {
+    try testing.expectFires(check, R,
+        \\var gn: usize = 1;
+        \\fn reset() void {
+        \\    gn = 0;
+        \\}
+        \\fn f(buf: []const u8) u8 {
+        \\    if (gn == 0) return 0;
+        \\    reset();
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+    try testing.expectNoFire(check,
+        \\var gn: usize = 1;
+        \\fn f(buf: []const u8) u8 {
+        \\    if (gn == 0) return 0;
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+    try testing.expectNoFire(check,
+        \\fn reset() void {}
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    if (n == 0) return 0;
+        \\    reset();
         \\    return buf[n - 1];
         \\}
         \\

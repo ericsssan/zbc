@@ -7,6 +7,7 @@ All notable changes to this project are documented here. Versions follow [Semant
 ### Fixed
 
 - `build.zig.zon` `minimum_zig_version` is now `0.17.0`, matching the documented requirement ([#68](https://github.com/ericsssan/zbc/issues/68)). Index-minus-one and related assert-fact rules: an indirect call (`fp.*()`, `fns[i]()`, `(f)()`) now drops facts on globals and field paths, a `fn (...)` parameter type no longer hides the earlier parameters from the locality check, and the cross-rule precision change from #62 is covered by tests ([#63](https://github.com/ericsssan/zbc/issues/63)).
+- Index-minus-one: a parameter or local whose address is taken (`&n`) is no longer treated as call-safe, a parameter name inside a `fn (...)` parameter type no longer shadows a global, and an `if`-guard fact (early return or flow-derived) on a global or field path is dropped at an intervening call ([#70](https://github.com/ericsssan/zbc/issues/70)).
 
 ## [0.2.0] - 2026-12-13
 
