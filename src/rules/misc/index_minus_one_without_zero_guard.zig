@@ -51,9 +51,11 @@
 //!      of the guarded name in between.  The value-range oracle applies the
 //!      same assert facts with real control flow (issue #47).
 //!
-//!   4. Early-exit guard (window 45): `if (GUARD == 0)` followed within 3
-//!      tokens by `return`, `continue`, or `break`.  Covers
-//!      `if (i == 0) continue; arr[i - 1]` in loop bodies.
+//!   4. Early-exit guard (window 45): `if (GUARD == 0)` whose then-arm starts
+//!      with `return`, a plain `break` or `continue` out of a loop, or
+//!      `break :label` to a loop label (not `break :label` out of a labelled
+//!      block).  Covers `if (i == 0) continue; arr[i - 1]` in loop bodies.
+//!      An empty-body `if (n == 0) {}` is not a guard.
 //!
 //!   5. Comptime context (window 5): `keyword_comptime` within 5 tokens of `[`.
 //!      A comptime subscript is bounds-checked at compile time.
@@ -582,7 +584,7 @@ fn andReachesSubscript(tags: []const std.zig.Token.Tag, k: Ast.TokenIndex, t: As
                 depth -= 1;
             },
             .semicolon => return false,
-            .keyword_or => if (depth == 0) return false,
+            .keyword_or, .comma => if (depth == 0) return false,
             else => {},
         }
     }
@@ -3857,6 +3859,16 @@ test "index-minus-one-without-zero-guard: #63 guard under a nested or does not g
         \\fn f(buf: []const u8, n: usize, q: bool) u8 {
         \\    if (q or (n > 0 and q)) return buf[n - 1];
         \\    return 0;
+        \\}
+        \\
+    );
+    try testing.expectFires(check, R,
+        \\fn foo(a: bool, b: u8) u8 {
+        \\    _ = a;
+        \\    return b;
+        \\}
+        \\fn f(buf: []const u8, n: usize, q: bool) u8 {
+        \\    return foo(n > 0 and q, buf[n - 1]);
         \\}
         \\
     );
