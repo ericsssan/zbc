@@ -189,11 +189,14 @@ findings that changed category, and needs no Zig, so it takes seconds.
   would have failed as a PR.
 - If the base has no baseline yet (the PR that adds it), the check is
   skipped. After a force push to main the pre-push commit is no longer
-  on a branch; the workflow fetches it by SHA and compares with its
-  merge-base with the pushed tip, so every rewritten commit is checked
+  on a branch; `tools/metrics/resolve_base.sh` fetches it by SHA and
+  compares with its merge-base with the pushed tip, so every rewritten commit is checked
   and scanned for the trailer. If it can't be fetched, the check falls
   back to the pushed tip's first parent (`HEAD^`), which covers only the
   last commit and only its trailer; the run warns when that happens.
+  On a PR, a merge commit without a first parent (a shallow checkout)
+  fails the step instead of skipping the check. CI tests these paths
+  with `tools/metrics/test_resolve_base.sh` (in `ci.yml`).
 - The trailer only counts in a commit's trailer block (what
   `git interpret-trailers` reads), not as any line of a message body.
 

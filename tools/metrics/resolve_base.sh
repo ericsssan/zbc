@@ -14,13 +14,18 @@
 # tip, so every rewritten commit is checked (and scanned for the
 # trailer).  Only if it can't be fetched, fall back to the pushed tip's
 # first parent.
-set -u
+set -eu
 event=$1
 before=${2-}
 : "${GITHUB_OUTPUT:?}" "${RUNNER_TEMP:?}"
 
 if [ "$event" = pull_request ]; then
-  base=$(git rev-parse HEAD^1)
+  # Fail closed: without the first parent (e.g. a shallow checkout) the
+  # check must not pass as "skipping".
+  if ! base=$(git rev-parse -q --verify 'HEAD^1^{commit}'); then
+    echo "::error::The PR merge commit has no first parent to compare with (shallow checkout?)."
+    exit 1
+  fi
 else
   base=$before
   if [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
