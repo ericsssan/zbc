@@ -334,6 +334,23 @@ class CompareLineText(unittest.TestCase):
         self.assertNotEqual(a, b)
 
 
+class StaleLabelLines(unittest.TestCase):
+    base = text_report({1: "a();", 2: "b();"},
+                       {("rule-a", 1), ("rule-a", 2)}, {("rule-a", 1)})
+
+    def test_added_label_does_not_trip(self):
+        cur = text_report({1: "a();", 2: "b();", 4: "c();"},
+                          {("rule-a", 1), ("rule-a", 2), ("rule-a", 4)},
+                          {("rule-a", 1)})
+        self.assertEqual(acc.stale_label_lines(cur, self.base), [])
+
+    def test_hand_edited_shared_hash_trips(self):
+        edited = json.loads(json.dumps(self.base))
+        edited["label_lines"]["rule-a\tx.zig:1"] = "0" * 12
+        self.assertEqual(acc.stale_label_lines(self.base, edited),
+                         ["rule-a\tx.zig:1"])
+
+
 class CompareBaselines(unittest.TestCase):
     """The CI guard that compares a PR's checked-in baseline with the base
     branch's, so weakening a rule and re-baselining in one PR still fails."""

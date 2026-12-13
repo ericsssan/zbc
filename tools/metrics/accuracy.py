@@ -539,6 +539,15 @@ def moved_tps(report, base):
     return sorted(lost, key=item_order), moved
 
 
+def stale_label_lines(report, base):
+    """Keys in both the baseline's and the report's `label_lines` whose
+    hashes differ: a stale or hand-edited hash.  Added, removed or moved
+    labels have keys on one side only and don't count."""
+    old, cur = base.get("label_lines") or {}, report.get("label_lines") or {}
+    return sorted((k for k in old.keys() & cur.keys() if old[k] != cur[k]),
+                  key=item_order)
+
+
 def compare(report, base):
     """Return (lost_tps, rules_with_recall_drop)."""
     lost, _ = moved_tps(report, base)
@@ -742,10 +751,6 @@ def main():
         die(f"baseline was taken over {base.get('corpus')}, "
                  f"this run is over {corpus}; pass --baseline or --no-baseline")
 
-    if "label_lines" in base and base["label_lines"] != report.get("label_lines"):
-        die(f"{os.path.relpath(args.baseline, REPO)}: `label_lines` differ from "
-            "this run (a fixture line changed, or the hashes were edited by "
-            "hand); rerun with --update-baseline")
     lost, dropped = compare(report, base)
     print_table(report, base)
 
@@ -756,11 +761,21 @@ def main():
         with open(summary, "a") as fh:
             fh.write(markdown_summary(report, base, lost, dropped))
 
+    stale = stale_label_lines(report, base)
+    if stale:
+        print(f"\n✗ {len(stale)} label hash(es) in "
+              f"{os.path.relpath(args.baseline, REPO)} differ from this run for "
+              "the same label (a label line or its neighbour changed, or the "
+              "hash was edited by hand); rerun with --update-baseline")
+        for k in stale[:10]:
+            print(f"    {k.replace(chr(9), '  ')}")
     if lost or dropped:
         print(f"\n✗ recall dropped against {os.path.relpath(args.baseline, REPO)}"
               + (f" (rules: {', '.join(dropped)})" if dropped else ""))
         print("  If this is intended (e.g. a label was wrong), say why in the PR "
               "and rerun with --update-baseline.")
+        sys.exit(1)
+    if stale:
         sys.exit(1)
     if report["rules"] != base["rules"] or report["items"] != base["items"]:
         print("\n✓ no recall drop; the numbers differ from the baseline, so "
