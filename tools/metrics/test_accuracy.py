@@ -267,6 +267,90 @@ class Compare(unittest.TestCase):
         self.assertEqual(lost, ["rule-a\tx.zig:2"])
 
 
+def text_report(lines, expect, found):
+    """One file x.zig whose line n holds lines[n] (others blank)."""
+    n = max(lines)
+    text = "\n".join(lines.get(i, "") for i in range(1, n + 1))
+    return acc.score({"x.zig": (expect, set(), found)}, {"x.zig": text})
+
+
+class CompareLineText(unittest.TestCase):
+    # Issue #59: a label removed at one end and added at the other can
+    # look like a uniform shift; the label line's text tells them apart.
+
+    def test_remove_plus_add_cannot_hide_a_lost_tp(self):
+        # Base TP@10, FN@20; head deletes the caught label at 10, now
+        # catches 20, and adds an uncaught label at 30.
+        base = text_report({10: "a();", 20: "b();"},
+                           {("rule-a", 10), ("rule-a", 20)}, {("rule-a", 10)})
+        cur = text_report({20: "b();", 30: "c();"},
+                          {("rule-a", 20), ("rule-a", 30)}, {("rule-a", 20)})
+        lost, _ = acc.compare(cur, base)
+        self.assertEqual(lost, ["rule-a\tx.zig:10"])
+
+    def test_remove_plus_add_is_no_false_alarm(self):
+        # Base FN@10, TP@20; head drops 10 and adds an uncaught label at
+        # 30.  Line 20 is still caught.
+        base = text_report({10: "a();", 20: "b();"},
+                           {("rule-a", 10), ("rule-a", 20)}, {("rule-a", 20)})
+        cur = text_report({20: "b();", 30: "c();"},
+                          {("rule-a", 20), ("rule-a", 30)}, {("rule-a", 20)})
+        lost, _ = acc.compare(cur, base)
+        self.assertEqual(lost, [])
+
+    def test_real_overlapping_shift_still_matches(self):
+        # Two lines inserted above dense labels: old 3 and new 3 overlap.
+        base = text_report({1: "a();", 2: "b();", 3: "c();"},
+                           {("rule-a", 1), ("rule-a", 2), ("rule-a", 3)},
+                           {("rule-a", 1), ("rule-a", 2)})
+        cur = text_report({3: "a();", 4: "b();", 5: "c();"},
+                          {("rule-a", 3), ("rule-a", 4), ("rule-a", 5)},
+                          {("rule-a", 3), ("rule-a", 4)})
+        self.assertEqual(acc.compare(cur, base), ([], []))
+
+    def test_report_without_hashes_fails_closed(self):
+        # Base has label_lines, the new report has none: no shift is
+        # trusted, so the TP that "moved" from 1 to 3 reads as lost.
+        base = text_report({1: "a();", 2: "b();"},
+                           {("rule-a", 1), ("rule-a", 2)}, {("rule-a", 1)})
+        cur = report(x=({("rule-a", 3), ("rule-a", 4)}, set(), {("rule-a", 3)}))
+        self.assertNotIn("label_lines", cur)
+        lost, _ = acc.compare(cur, base)
+        self.assertEqual(lost, ["rule-a\tx.zig:1"])
+
+    def test_identical_label_lines_are_not_trusted_as_a_shift(self):
+        # Two identical label lines with identical neighbours hash alike,
+        # so the pairing can't be checked: exact-line matching.
+        lines = {1: "", 2: "f();", 3: "", 4: "f();", 5: ""}
+        base = text_report(lines, {("rule-a", 2), ("rule-a", 4)}, {("rule-a", 2)})
+        cur = text_report({k + 2: v for k, v in lines.items()},
+                          {("rule-a", 4), ("rule-a", 6)}, {("rule-a", 4)})
+        lost, _ = acc.compare(cur, base)
+        self.assertEqual(lost, ["rule-a\tx.zig:2"])
+
+    def test_hash_covers_neighbouring_lines(self):
+        a = acc.line_hash(["x();", "f();", "y();"], 1)
+        b = acc.line_hash(["z();", "f();", "y();"], 1)
+        self.assertNotEqual(a, b)
+
+
+class StaleLabelLines(unittest.TestCase):
+    base = text_report({1: "a();", 2: "b();"},
+                       {("rule-a", 1), ("rule-a", 2)}, {("rule-a", 1)})
+
+    def test_added_label_does_not_trip(self):
+        cur = text_report({1: "a();", 2: "b();", 4: "c();"},
+                          {("rule-a", 1), ("rule-a", 2), ("rule-a", 4)},
+                          {("rule-a", 1)})
+        self.assertEqual(acc.stale_label_lines(cur, self.base), [])
+
+    def test_hand_edited_shared_hash_trips(self):
+        edited = json.loads(json.dumps(self.base))
+        edited["label_lines"]["rule-a\tx.zig:1"] = "0" * 12
+        self.assertEqual(acc.stale_label_lines(self.base, edited),
+                         ["rule-a\tx.zig:1"])
+
+
 class CompareBaselines(unittest.TestCase):
     """The CI guard that compares a PR's checked-in baseline with the base
     branch's, so weakening a rule and re-baselining in one PR still fails."""

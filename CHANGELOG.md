@@ -8,6 +8,7 @@ All notable changes to this project are documented here. Versions follow [Semant
 
 - `build.zig.zon` `minimum_zig_version` is now `0.17.0`, matching the documented requirement ([#68](https://github.com/ericsssan/zbc/issues/68)). Index-minus-one and related assert-fact rules: an indirect call (`fp.*()`, `fns[i]()`, `(f)()`) now drops facts on globals and field paths, a `fn (...)` parameter type no longer hides the earlier parameters from the locality check, and the cross-rule precision change from #62 is covered by tests ([#63](https://github.com/ericsssan/zbc/issues/63)).
 - Index-minus-one: a parameter or local whose address is taken (`&n`) is no longer treated as call-safe, a parameter name inside a `fn (...)` parameter type no longer shadows a global, and an `if`-guard fact (early return or flow-derived) on a global or field path is dropped at an intervening call ([#70](https://github.com/ericsssan/zbc/issues/70)).
+- Accuracy harness: a label removed at one end and added at the other no longer passes as a uniform line shift (which could hide a lost true positive or report a caught one as lost); the report and baselines now carry a hash of each label line with its neighbours, a shift needs those hashes to move unchanged and be distinct, a report without hashes is never trusted as shifted, and a normal run fails (exit 1, after the numbers) if a label's committed hash differs from the live one ([#59](https://github.com/ericsssan/zbc/issues/59)).
 
 ## [0.2.0] - 2026-12-13
 
