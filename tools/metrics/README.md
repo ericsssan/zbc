@@ -114,7 +114,12 @@ summary.
 The JSON report (`--json`, same shape as the baseline) has the overall
 and per-rule counts, precision and recall, and every finding sorted into
 `tp`, `fn`, `fp_known`, `fp_unlabeled` and `unlabeled` as
-`rule<TAB>file:line`.
+`rule<TAB>file:line`. `label_lines` maps each `tp` and `fn` key to a
+12-hex sha256 of its label line and the line on each side (whitespace
+trimmed); the gate uses it to check line shifts. A normal run exits 2 if
+the baseline's `label_lines` differ from the live report (a fixture line
+changed, or the hashes were edited by hand): rerun with
+`--update-baseline`.
 
 **Harness errors are not zero findings.** zbc crashing, running past
 `--timeout` (default 300 s), printing `cannot analyze`, or producing no
@@ -140,8 +145,13 @@ same rule still fails. Lines move when a fixture is edited above a
 label. Labels are matched per rule and file: when that rule's
 `zbc-expect` labels in the file differ from the baseline's only by a
 uniform shift (the same number of labels, every one moved by the same
-line offset), the k-th label then is matched with the k-th label now.
-Any other difference (a label added, removed, or moved by its own
+line offset) **and** each paired label line's hash (`label_lines`) is
+unchanged and distinct within the group, the k-th label then is matched
+with the k-th label now. The hash check stops a label removed at one end
+and added at the other from passing as a shift (#59). If the baseline
+has hashes and the report doesn't, no shift is accepted. Editing a label
+line or its neighbours during a real shift also falls back to exact
+matching: re-baseline in that case. Any other difference (a label added, removed, or moved by its own
 offset) falls back to matching by exact line, so a TP whose line
 changed reads as lost. Order alone isn't enough: a new caught label
 could otherwise stand in for a lost one.

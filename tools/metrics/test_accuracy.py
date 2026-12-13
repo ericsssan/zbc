@@ -308,6 +308,31 @@ class CompareLineText(unittest.TestCase):
                           {("rule-a", 3), ("rule-a", 4)})
         self.assertEqual(acc.compare(cur, base), ([], []))
 
+    def test_report_without_hashes_fails_closed(self):
+        # Base has label_lines, the new report has none: no shift is
+        # trusted, so the TP that "moved" from 1 to 3 reads as lost.
+        base = text_report({1: "a();", 2: "b();"},
+                           {("rule-a", 1), ("rule-a", 2)}, {("rule-a", 1)})
+        cur = report(x=({("rule-a", 3), ("rule-a", 4)}, set(), {("rule-a", 3)}))
+        self.assertNotIn("label_lines", cur)
+        lost, _ = acc.compare(cur, base)
+        self.assertEqual(lost, ["rule-a\tx.zig:1"])
+
+    def test_identical_label_lines_are_not_trusted_as_a_shift(self):
+        # Two identical label lines with identical neighbours hash alike,
+        # so the pairing can't be checked: exact-line matching.
+        lines = {1: "", 2: "f();", 3: "", 4: "f();", 5: ""}
+        base = text_report(lines, {("rule-a", 2), ("rule-a", 4)}, {("rule-a", 2)})
+        cur = text_report({k + 2: v for k, v in lines.items()},
+                          {("rule-a", 4), ("rule-a", 6)}, {("rule-a", 4)})
+        lost, _ = acc.compare(cur, base)
+        self.assertEqual(lost, ["rule-a\tx.zig:2"])
+
+    def test_hash_covers_neighbouring_lines(self):
+        a = acc.line_hash(["x();", "f();", "y();"], 1)
+        b = acc.line_hash(["z();", "f();", "y();"], 1)
+        self.assertNotEqual(a, b)
+
 
 class CompareBaselines(unittest.TestCase):
     """The CI guard that compares a PR's checked-in baseline with the base

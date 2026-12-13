@@ -336,16 +336,20 @@ def item_order(k):
     return rule, path, int(line)
 
 
-def line_hash(text):
-    """A short fingerprint of a label line, ignoring surrounding space."""
-    return hashlib.sha256(text.strip().encode()).hexdigest()[:12]
+def line_hash(src, i):
+    """A short fingerprint of label line src[i] and the line on each side
+    (surrounding space ignored), so two identical label lines in
+    different places usually hash apart."""
+    ctx = [src[j].strip() if 0 <= j < len(src) else "" for j in (i - 1, i, i + 1)]
+    return hashlib.sha256("\n".join(ctx).encode()).hexdigest()[:12]
 
 
 def score(per_file, texts=None):
     """per_file: {path: (expect, expect_not, found[, closed])} -> report.
 
     texts: optional {path: file text}; when given, the report's
-    `label_lines` maps each TP/FN key to a hash of its line's text, which
+    `label_lines` maps each TP/FN key to a hash of its line's text and
+    the line on each side, which
     `moved_tps` uses to tell a real line shift from a remove-plus-add.
 
     In a closed-world file (the default) every finding without a matching
@@ -390,7 +394,7 @@ def score(per_file, texts=None):
         for k in items["tp"] + items["fn"]:
             p, ln = k.split("\t", 1)[1].rsplit(":", 1)
             if p == path and int(ln) <= len(src):
-                label_lines[k] = line_hash(src[int(ln) - 1])
+                label_lines[k] = line_hash(src, int(ln) - 1)
     tp = sum(c["tp"] for c in rules.values())
     fp = sum(c["fp"] for c in rules.values())
     fn = sum(c["fn"] for c in rules.values())
@@ -496,14 +500,21 @@ def moved_tps(report, base):
     Labels alone can't tell a shift from a label removed at one end and
     added at the other (TP@10, FN@20 -> TP@20, FN@30), so when both
     reports carry `label_lines` a shift also needs every paired label
-    line's text to match; otherwise matching is by exact line."""
+    line's hash to match and the group's hashes to be distinct; otherwise
+    matching is by exact line.  If the base has `label_lines` and the
+    report doesn't, no shift is accepted (fail closed); only when the base
+    has none (an older baseline) is the label-only rule used."""
     old_txt, cur_txt = base.get("label_lines"), report.get("label_lines")
 
-    def same_text(w, n):
-        if old_txt is None or cur_txt is None:
+    def text_moved(was, now):
+        if old_txt is None:
             return True
-        a, b = old_txt.get(w[2]), cur_txt.get(n[2])
-        return a is not None and a == b
+        if cur_txt is None:
+            return False
+        hs = [old_txt.get(w[2]) for w in was]
+        if None in hs or len(set(hs)) != len(hs):
+            return False
+        return all(h == cur_txt.get(n[2]) for h, n in zip(hs, now))
     def by_group(r):
         g = defaultdict(list)
         for kind in ("tp", "fn"):
@@ -517,7 +528,7 @@ def moved_tps(report, base):
         now = cur.get(rp, [])
         shifts = {n[0] - w[0] for w, n in zip(was, now)}
         if (len(now) == len(was) and len(shifts) == 1
-                and all(same_text(w, n) for w, n in zip(was, now))):
+                and text_moved(was, now)):
             for (_, was_tp, k_old), (_, is_tp, k_new) in zip(was, now):
                 if was_tp and not is_tp:
                     lost.append(k_old)
@@ -731,6 +742,10 @@ def main():
         die(f"baseline was taken over {base.get('corpus')}, "
                  f"this run is over {corpus}; pass --baseline or --no-baseline")
 
+    if "label_lines" in base and base["label_lines"] != report.get("label_lines"):
+        die(f"{os.path.relpath(args.baseline, REPO)}: `label_lines` differ from "
+            "this run (a fixture line changed, or the hashes were edited by "
+            "hand); rerun with --update-baseline")
     lost, dropped = compare(report, base)
     print_table(report, base)
 
