@@ -3475,6 +3475,17 @@ test "index-minus-one-without-zero-guard: #70 call inside the guard's own exit k
         \\    return 0;
         \\}
         \\fn f(buf: []const u8) u8 {
+        \\    if (0 == gn) return foo();
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+    try testing.expectNoFire(check,
+        \\var gn: usize = 1;
+        \\fn foo() u8 {
+        \\    return 0;
+        \\}
+        \\fn f(buf: []const u8) u8 {
         \\    if (gn == 0) return foo();
         \\    return buf[gn - 1];
         \\}
