@@ -301,7 +301,7 @@ fn checkBody(
                 if (cache.comptimeIntValueOf(opnode) != null) continue;
             }
             if (hasAndGuard(tags, tree, t, &.{idx_name})) continue;
-            if (hasOrGuard(tags, tree, t, &.{idx_name})) continue;
+            if (hasOrGuard(tags, tree, first, last, t, &.{idx_name})) continue;
             if (isInGuardedRange(guarded.items, t, &.{idx_name})) continue;
             if (hasAssertGuard(tags, tree, first, t, &.{idx_name})) continue;
             if (hasEarlyReturnGuard(tags, tree, first, last, t, &.{idx_name})) continue;
@@ -339,7 +339,7 @@ fn checkBody(
             // `constants.X` is a comptime namespace in Zig; subscripts are safe.
             if (std.mem.eql(u8, outer_name, "constants")) continue;
             if (hasAndGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
-            if (hasOrGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
+            if (hasOrGuard(tags, tree, first, last, t, &.{ outer_name, idx_name })) continue;
             if (isInGuardedRange(guarded.items, t, &.{ outer_name, idx_name })) continue;
             if (hasAssertGuard(tags, tree, first, t, &.{ outer_name, idx_name })) continue;
             if (hasEarlyReturnGuard(tags, tree, first, last, t, &.{ outer_name, idx_name })) continue;
@@ -381,7 +381,7 @@ fn checkBody(
             const field_name = tree.tokenSlice(t + 3);
             if (std.mem.eql(u8, recv_name, "constants")) continue;
             if (hasAndGuard(tags, tree, t, &.{ recv_name, field_name, "len" })) continue;
-            if (hasOrGuard(tags, tree, t, &.{ recv_name, field_name, "len" })) continue;
+            if (hasOrGuard(tags, tree, first, last, t, &.{ recv_name, field_name, "len" })) continue;
             if (isInGuardedRange(guarded.items, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasAssertGuard(tags, tree, first, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasEarlyReturnGuard(tags, tree, first, last, t, &.{ recv_name, field_name, "len" })) continue;
@@ -530,6 +530,8 @@ fn hasAndGuard(
 fn hasOrGuard(
     tags: []const std.zig.Token.Tag,
     tree: *const Ast,
+    body_first: Ast.TokenIndex,
+    body_last: Ast.TokenIndex,
     t: Ast.TokenIndex,
     guard_names: []const []const u8,
 ) bool {
@@ -552,7 +554,13 @@ fn hasOrGuard(
         if (tags[k - 3] != .identifier) continue;
         const guard_id = tree.tokenSlice(k - 3);
         for (guard_names) |gn| {
-            if (std.mem.eql(u8, guard_id, gn)) return true;
+            if (!std.mem.eql(u8, guard_id, gn)) continue;
+            // A call after the `or` (`gn == 0 or bump()`) may write a
+            // call-writable root (global, field path, address-taken local).
+            const dotted = guard_names.len > 1;
+            if ((dotted or !value_range.nameIsFnLocal(tree, body_first, body_last, guard_names[0])) and
+                value_range.callInTokens(tree, k, t)) return false;
+            return true;
         }
     }
     return false;
@@ -1561,30 +1569,50 @@ fn hasEarlyReturnGuard(
     // inside the exit itself (`if (gn == 0) return foo();`) does not count.
     const dotted = guard_names.len > 1;
     if (dotted or !value_range.nameIsFnLocal(tree, body_first, body_last, guard_names[0])) {
-        const from = guardStmtEnd(tags, k, t) + 1;
+        // Skip only the exit arm: the rest of the condition and an `else`
+        // arm run where the guard holds.
+        const arm = guardExitArm(tags, k, t);
+        if (value_range.callInTokens(tree, k, arm.first)) return false;
+        const from = arm.last + 1;
         if (from < t and value_range.callInTokens(tree, from, value_range.reachEnd(tree, from, t))) return false;
     }
     return true;
 }
 
-/// Last token of the `if` statement at `k`: the first `;` (or closing `}`)
-/// at bracket depth 0, bounded by `t`.
-fn guardStmtEnd(tags: []const std.zig.Token.Tag, k: Ast.TokenIndex, t: Ast.TokenIndex) Ast.TokenIndex {
+/// Token range of the exit arm of the `if` at `k`: the then-arm after the
+/// condition's closing `)`, either a braced block or a statement up to its
+/// `;`.  Bounded by `t`.
+fn guardExitArm(tags: []const std.zig.Token.Tag, k: Ast.TokenIndex, t: Ast.TokenIndex) struct { first: Ast.TokenIndex, last: Ast.TokenIndex } {
+    // Matching `)` of `if (`.
     var depth: u32 = 0;
     var i = k + 1;
+    while (i < t) : (i += 1) {
+        switch (tags[i]) {
+            .l_paren => depth += 1,
+            .r_paren => {
+                depth -= 1;
+                if (depth == 0) break;
+            },
+            else => {},
+        }
+    }
+    const first = i + 1;
+    if (first >= t) return .{ .first = t, .last = t };
+    depth = 0;
+    i = first;
     while (i < t) : (i += 1) {
         switch (tags[i]) {
             .l_paren, .l_bracket, .l_brace => depth += 1,
             .r_paren, .r_bracket => depth -|= 1,
             .r_brace => {
                 depth -|= 1;
-                if (depth == 0 and (i + 1 >= t or tags[i + 1] != .keyword_else)) return i;
+                if (depth == 0 and tags[first] == .l_brace) return .{ .first = first, .last = i };
             },
-            .semicolon => if (depth == 0) return i,
+            .semicolon => if (depth == 0) return .{ .first = first, .last = i },
             else => {},
         }
     }
-    return t;
+    return .{ .first = first, .last = t };
 }
 
 /// Token index of the `if` of an early-exit zero guard on `guard_names`
@@ -3469,6 +3497,57 @@ test "index-minus-one-without-zero-guard: #70 escaped local guard dropped by a c
 }
 
 test "index-minus-one-without-zero-guard: #70 call inside the guard's own exit keeps the guard" {
+    try testing.expectFires(check, R,
+        \\var gn: usize = 1;
+        \\fn bump() void {
+        \\    gn = 0;
+        \\}
+        \\fn bumpb() bool {
+        \\    gn = 0;
+        \\    return false;
+        \\}
+        \\fn f(buf: []const u8) u8 {
+        \\    if (gn == 0) {
+        \\        return 0;
+        \\    } else bump();
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+    try testing.expectFires(check, R,
+        \\var gn: usize = 1;
+        \\fn bump() void {
+        \\    gn = 0;
+        \\}
+        \\fn bumpb() bool {
+        \\    gn = 0;
+        \\    return false;
+        \\}
+        \\fn f(buf: []const u8) u8 {
+        \\    if (gn == 0) {
+        \\        return 0;
+        \\    } else {
+        \\        bump();
+        \\    }
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
+    try testing.expectFires(check, R,
+        \\var gn: usize = 1;
+        \\fn bump() void {
+        \\    gn = 0;
+        \\}
+        \\fn bumpb() bool {
+        \\    gn = 0;
+        \\    return false;
+        \\}
+        \\fn f(buf: []const u8) u8 {
+        \\    if (gn == 0 or bumpb()) return 0;
+        \\    return buf[gn - 1];
+        \\}
+        \\
+    );
     try testing.expectNoFire(check,
         \\var gn: usize = 1;
         \\fn foo() u8 {
