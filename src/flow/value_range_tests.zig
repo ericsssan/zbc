@@ -1016,3 +1016,54 @@ test "refine: and else arm needs both conjuncts to bound n" {
         \\
     , "n", "buf"));
 }
+
+test "nonzero: #63 bool_not swaps arms" {
+    try std.testing.expect(try proveAt(
+        \\fn f(i: usize, buf: []const u8) u8 {
+        \\    if (!(i == 0)) return buf[i - 1];
+        \\    return 0;
+        \\}
+        \\
+    , "i", "buf"));
+    try std.testing.expect(!try proveAt(
+        \\fn f(i: usize, buf: []const u8) u8 {
+        \\    if (!(i > 0)) return buf[i - 1];
+        \\    return 0;
+        \\}
+        \\
+    , "i", "buf"));
+}
+
+test "nonzero: #63 or then-arm needs every disjunct" {
+    try std.testing.expect(!try proveAt(
+        \\fn f(i: usize, q: bool, buf: []const u8) u8 {
+        \\    if (q or i > 0) return buf[i - 1];
+        \\    return 0;
+        \\}
+        \\
+    , "i", "buf"));
+    try std.testing.expect(try proveAt(
+        \\fn f(i: usize, buf: []const u8) u8 {
+        \\    if (i > 1 or i > 0) return buf[i - 1];
+        \\    return 0;
+        \\}
+        \\
+    , "i", "buf"));
+}
+
+test "nonzero: #63 and else-arm needs every conjunct" {
+    try std.testing.expect(!try proveAt(
+        \\fn f(i: usize, q: bool, buf: []const u8) u8 {
+        \\    if (q and i == 0) return 0;
+        \\    return buf[i - 1];
+        \\}
+        \\
+    , "i", "buf"));
+    try std.testing.expect(try proveAt(
+        \\fn f(i: usize, buf: []const u8) u8 {
+        \\    if (i == 0 and i < 1) return 0;
+        \\    return buf[i - 1];
+        \\}
+        \\
+    , "i", "buf"));
+}

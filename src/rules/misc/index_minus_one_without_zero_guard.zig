@@ -490,6 +490,7 @@ fn hasAndGuard(
         k -= 1;
         if (tags[k] != .keyword_and) continue;
         if (k < 3) continue;
+        if (!andReachesSubscript(tags, k, t)) continue;
         // Standard 3-token guard: GUARD_IDENT cmp VALUE
         if (isPositiveGuardTriple(tags, tree, k - 3, k - 2, k - 1)) {
             const guard_id = tree.tokenSlice(k - 3);
@@ -564,6 +565,28 @@ fn hasOrGuard(
         }
     }
     return false;
+}
+
+/// Is the subscript at `t` in the right operand of the `and` at `k`?  The
+/// scan from `k` to `t` must not close the `and`'s group (`(q or (n > 0 and q)) ... buf[n - 1]`),
+/// end the statement, or pass an `or` at the `and`'s level
+/// (`n > 0 and q or buf[n - 1]` parses as `(n > 0 and q) or buf[n - 1]`).
+fn andReachesSubscript(tags: []const std.zig.Token.Tag, k: Ast.TokenIndex, t: Ast.TokenIndex) bool {
+    var depth: u32 = 0;
+    var i = k + 1;
+    while (i < t) : (i += 1) {
+        switch (tags[i]) {
+            .l_paren, .l_bracket, .l_brace => depth += 1,
+            .r_paren, .r_bracket, .r_brace => {
+                if (depth == 0) return false;
+                depth -= 1;
+            },
+            .semicolon => return false,
+            .keyword_or => if (depth == 0) return false,
+            else => {},
+        }
+    }
+    return true;
 }
 
 /// One entry from the AST pre-pass: guard identifiers + the EXACT token range
@@ -1564,6 +1587,9 @@ fn hasEarlyReturnGuard(
     guard_names: []const []const u8,
 ) bool {
     const k = earlyReturnGuardAt(tags, tree, t, guard_names) orelse return false;
+    // The subscript inside the exit arm itself (`if (n != 0 or n == 0) return buf[n - 1];`)
+    // runs where the guard holds, not after it.
+    if (guardExitArm(tags, k, t).last >= t) return false;
     // A non-local root (a global, a field path, or an address-taken local)
     // can be written by a call between the guard's exit and the use.  A call
     // inside the exit itself (`if (gn == 0) return foo();`) does not count.
@@ -1643,7 +1669,7 @@ fn earlyReturnGuardAt(
             std.mem.eql(u8, tree.tokenSlice(k + 4), "0") and
             tags[k + 5] == .r_paren)
         {
-            if (hasExitWithin(tags, k + 6, k + 9, t)) {
+            if (hasExitWithin(tags, tree, k + 6, t)) {
                 const guard_id = tree.tokenSlice(k + 2);
                 for (guard_names) |gn| {
                     if (std.mem.eql(u8, guard_id, gn)) return k;
@@ -1663,7 +1689,7 @@ fn earlyReturnGuardAt(
             std.mem.eql(u8, tree.tokenSlice(k + 6), "0") and
             tags[k + 7] == .r_paren)
         {
-            if (hasExitWithin(tags, k + 8, k + 11, t)) {
+            if (hasExitWithin(tags, tree, k + 8, t)) {
                 const outer_id = tree.tokenSlice(k + 2);
                 const inner_id = tree.tokenSlice(k + 4);
                 var has_outer = false;
@@ -1701,7 +1727,7 @@ fn earlyReturnGuardAt(
                         if (depth == 0) break;
                     }
                 }
-                if (depth == 0 and hasExitWithin(tags, j + 1, j + 4, t)) return k;
+                if (depth == 0 and hasExitWithin(tags, tree, j + 1, t)) return k;
             }
         }
 
@@ -1724,7 +1750,7 @@ fn earlyReturnGuardAt(
                 for (guard_names) |gn| {
                     if (std.mem.eql(u8, guard_id, gn)) { matched = true; break; }
                 }
-                if (matched and hasExitWithin(tags, k + 8, k + 11, t)) return k;
+                if (matched and hasExitWithin(tags, tree, k + 8, t)) return k;
             }
         }
 
@@ -1745,7 +1771,7 @@ fn earlyReturnGuardAt(
                     if (depth2 == 0) break;
                 }
             }
-            if (depth2 == 0 and hasExitWithin(tags, j2 + 1, j2 + 4, t)) {
+            if (depth2 == 0 and hasExitWithin(tags, tree, j2 + 1, t)) {
                 // Scan condition interior for `keyword_or GUARD == 0` patterns.
                 var ci = k + 2;
                 while (ci + 3 < j2) : (ci += 1) {
@@ -1837,14 +1863,36 @@ fn hasPriorArithmeticGuard(
 /// True if `return`, `continue`, or `break` appears in [from, min(to, bound)).
 /// All three exit the current execution path, so when any follows `if (x == 0)`,
 /// the code after the if is only reached when `x != 0`.
-fn hasExitWithin(tags: []const std.zig.Token.Tag, from: Ast.TokenIndex, to: Ast.TokenIndex, bound: Ast.TokenIndex) bool {
-    const end = @min(to, bound);
+fn hasExitWithin(tags: []const std.zig.Token.Tag, tree: *const Ast, from: Ast.TokenIndex, bound: Ast.TokenIndex) bool {
+    // The exit must start the then-arm (`) return` or `) { return`), so an
+    // empty arm (`if (n == 0) {}`) followed by a later `return` is no exit.
     var i = from;
-    while (i < end) : (i += 1) {
-        switch (tags[i]) {
-            .keyword_return, .keyword_continue, .keyword_break => return true,
-            else => {},
-        }
+    if (i < bound and tags[i] == .l_brace) i += 1;
+    if (i >= bound) return false;
+    switch (tags[i]) {
+        .keyword_return => return true,
+        .keyword_continue, .keyword_break => {
+            // `break :blk v` leaves a labelled block, after which the code
+            // still runs with the guard false.  Only a loop label counts.
+            if (i + 2 < bound and tags[i + 1] == .colon and tags[i + 2] == .identifier)
+                return labelNamesLoop(tags, tree, tree.tokenSlice(i + 2), i);
+            return true;
+        },
+        else => return false,
+    }
+}
+
+/// Is `label` declared as `label: while`/`label: for` (optionally `inline`)
+/// before `before`?  A labelled block (`label: {`) is not a loop.
+fn labelNamesLoop(tags: []const std.zig.Token.Tag, tree: *const Ast, label: []const u8, before: Ast.TokenIndex) bool {
+    var j = before;
+    while (j > 0) {
+        j -= 1;
+        if (tags[j] != .identifier or j + 2 >= tags.len or tags[j + 1] != .colon) continue;
+        if (!std.mem.eql(u8, tree.tokenSlice(j), label)) continue;
+        var n = j + 2;
+        if (tags[n] == .keyword_inline) n += 1;
+        return tags[n] == .keyword_while or tags[n] == .keyword_for;
     }
     return false;
 }
@@ -2283,6 +2331,7 @@ test "index-minus-one-without-zero-guard: else-block guarded by == 0 condition" 
 
 test "index-minus-one-without-zero-guard: compound assert (and) suppresses" {
     try testing.expectNoFire(check,
+        \\const assert = @import("std").debug.assert;
         \\fn f(a: []const u8, b: []const u8) u8 {
         \\    assert(a.len > 0 and b.len > 0);
         \\    return b[b.len - 1];
@@ -3756,6 +3805,88 @@ test "index-minus-one-without-zero-guard: #70 global if-guard fact dropped by a 
         \\    if (n == 0) return 0;
         \\    reset();
         \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #63 empty-body zero guard is not an exit" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    if (n == 0) {}
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+    try testing.expectNoFire(check,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    if (n == 0) { return 0; }
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #63 tautology or-guard does not guard" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    if (n != 0 or n == 0) return buf[n - 1];
+        \\    return 0;
+        \\}
+        \\
+    );
+    try testing.expectNoFire(check,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    if (n != 0) return buf[n - 1];
+        \\    return 0;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #63 guard under a nested or does not guard" {
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\fn f(buf: []const u8, n: usize, q: bool) u8 {
+        \\    std.debug.assert((n != 0 and q) or q);
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize, q: bool) u8 {
+        \\    if (q or (n > 0 and q)) return buf[n - 1];
+        \\    return 0;
+        \\}
+        \\
+    );
+    try testing.expectNoFire(check,
+        \\fn f(buf: []const u8, n: usize, q: bool) u8 {
+        \\    if (q and (n > 0 and q)) return buf[n - 1];
+        \\    return 0;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #63 labelled break is not a function exit" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    const x = blk: {
+        \\        if (n == 0) break :blk 0;
+        \\        break :blk 1;
+        \\    };
+        \\    return buf[n - 1] + x;
+        \\}
+        \\
+    );
+    try testing.expectNoFire(check,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    const x = blk: {
+        \\        if (n == 0) break :blk 0;
+        \\        break :blk buf[n - 1];
+        \\    };
+        \\    return x;
         \\}
         \\
     );
