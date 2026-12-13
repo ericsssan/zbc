@@ -545,7 +545,11 @@ fn analyzeNode(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!
             if (assertCondition(tree, node)) |cond| {
                 if (!o.tokenInNode(node) or o.tokenInNode(cond)) return analyzeAssert(o, cond, st);
             }
-            if (o.tokenInNode(node)) return .{ .answer = o.answerAt(st) };
+            if (o.tokenInNode(node)) {
+                // A call earlier in the same statement (`bump() + buf[gn - 1]`).
+                dropTargetAtCall(o, tree.firstToken(node), o.use_token, st);
+                return .{ .answer = o.answerAt(st) };
+            }
             // A non-containing expression statement (e.g. a call) may mutate a
             // tracked container in place — drop any it touches.  Scalars (value
             // locals) are unaffected by such statements.
@@ -565,21 +569,46 @@ fn analyzeSeq(o: *Oracle, stmts: []const Ast.Node.Index, st: *State) error{OutOf
     return .{};
 }
 
-/// A call in statement `s` may write a non-local scalar target (a global, or
-/// a field reached through a pointer): forget any fact about it, whether it
-/// came from an `if` guard or an assert.
+/// Is the scalar target non-local — a global, a field path (`self.n`), or an
+/// address-taken local — so that any call may write it?
+fn targetCallWritable(o: *Oracle) bool {
+    if (o.query != .nonzero_scalar) return false;
+    if (std.mem.indexOfScalar(u8, o.target, '.') != null) return true;
+    const body = o.body_node orelse return true;
+    const tree = o.tree;
+    return !nameIsFnLocal(tree, tree.firstToken(body), tree.lastToken(body), o.target);
+}
+
+/// Forget the call-writable target when a call lies in [from, to).
+fn dropTargetAtCall(o: *Oracle, from: Ast.TokenIndex, to: Ast.TokenIndex, st: *State) void {
+    if (from >= to or !callInTokens(o.tree, from, to)) return;
+    if (targetCallWritable(o)) st.forgetScalar(o.target);
+}
+
+/// A call in statement `s` may write a non-local scalar target: forget any
+/// fact about it, whether it came from an `if` guard or an assert.  For an
+/// `if`, only its condition and non-block arms that do not exit count: a
+/// block arm drops in its own sequence, and an exiting arm
+/// (`if (gn == 0) return foo();`) never reaches the code after it.
 fn dropNonLocalScalarAtCall(o: *Oracle, s: Ast.Node.Index, st: *State) void {
     if (o.query != .nonzero_scalar) return;
     const tree = o.tree;
-    const first = tree.firstToken(s);
-    const last = tree.lastToken(s);
-    if (!callInTokens(tree, first, last + 1)) return;
-    const dotted = std.mem.indexOfScalar(u8, o.target, '.') != null;
-    if (!dotted) {
-        const body = o.body_node orelse return st.forgetScalar(o.target);
-        if (nameIsFnLocal(tree, tree.firstToken(body), tree.lastToken(body), o.target)) return;
+    if (tree.fullIf(s)) |ifd| {
+        const c = ifd.ast.cond_expr;
+        dropTargetAtCall(o, tree.firstToken(c), tree.lastToken(c) + 1, st);
+        const arms = [_]?Ast.Node.Index{ ifd.ast.then_expr, ifd.ast.else_expr.unwrap() };
+        for (arms) |arm_opt| {
+            const arm = arm_opt orelse continue;
+            switch (tree.nodeTag(arm)) {
+                .block, .block_semicolon, .block_two, .block_two_semicolon,
+                .@"return", .@"break", .@"continue", .unreachable_literal,
+                => continue,
+                else => dropTargetAtCall(o, tree.firstToken(arm), tree.lastToken(arm) + 1, st),
+            }
+        }
+        return;
     }
-    st.forgetScalar(o.target);
+    dropTargetAtCall(o, tree.firstToken(s), tree.lastToken(s) + 1, st);
 }
 
 fn analyzeVarDecl(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!Flow {
@@ -1165,6 +1194,9 @@ fn analyzeLoop(o: *Oracle, node: Ast.Node.Index, st: *State, kind: LoopKind) err
     // Conservative: drop facts for anything mutated in the loop body (a use's
     // value could come from any iteration).  No fixpoint in v1.
     dropLoopMutated(o, node, st);
+    // A call anywhere in the loop (even after the use) runs before the next
+    // pass: a call-writable target loses its fact on the back edge.
+    if (o.tokenInNode(node)) dropTargetAtCall(o, tree.firstToken(node), tree.lastToken(node) + 1, st);
 
     const body_node: ?Ast.Node.Index = switch (kind) {
         .while_ => if (tree.fullWhile(node)) |w| w.ast.then_expr else null,
