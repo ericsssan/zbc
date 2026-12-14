@@ -89,8 +89,9 @@ Exit 0 if clean, 1 if problems found. A file that does not parse with
 the Zig grammar zbc was built with is reported as `parse-error`
 diagnostics (file:line:col of each syntax error) and counts as a
 problem; zbc runs no other rules on it
-([#42](https://github.com/ericsssan/zbc/issues/42)). `parse-error` is not a rule id:
-it is not in `--list-rules` or `--explain` and cannot be suppressed.
+([#42](https://github.com/ericsssan/zbc/issues/42)). `parse-error` is listed by
+`--list-rules` and `--explain`, but it is not an invariant: it cannot
+be enabled, disabled or suppressed.
 After the first syntax error a file may show follow-on parse errors.
 
 ## Rules

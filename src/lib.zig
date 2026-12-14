@@ -482,3 +482,17 @@ test "valid file yields no parse-error diagnostics (#42)" {
     try appendParseErrors(gpa, &tree, src, &problems);
     try std.testing.expectEqual(@as(usize, 0), problems.items.len);
 }
+
+test "analyzeEscape on a file that does not parse returns parse-error problems (#42)" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const problems = try analyzeEscape(gpa, io, "test/parse_error/bad.zig", &DefaultConfig, null);
+    defer {
+        for (problems) |*p| p.deinit(gpa);
+        gpa.free(problems);
+    }
+    try std.testing.expect(problems.len > 0);
+    for (problems) |p| try std.testing.expectEqualStrings(parse_error_rule_id, p.rule_id);
+    try std.testing.expectEqual(@as(u32, 1), problems[0].start.line);
+    try std.testing.expect(rule_catalog_mod.lookup(parse_error_rule_id) != null);
+}
