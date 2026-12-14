@@ -353,7 +353,7 @@ the rest.
 | Tracked objects inside containers other than the modelled ones, or as container elements | Needs per-container models with element ownership. |
 | `@memcpy`, `@memset`, `std.mem.copyForwards`, `std.mem.copyBackwards`, or any std function the model table marks element-copying, whose element type may hold a pointer (3.1 pre-pass) (a call to a std function not in the model table is an outside call (3.1): global ⊤ except fresh-local objects and exempt-chain blocks, so `const p = try std.testing.allocator.create(T); std.testing.allocator_instance.deinit(); p.* = 1;` sends `p` to ⊤); struct copies that duplicate an owner (e.g. `var b = a;` for an owner struct; for allocator wrapper state any by-value copy, even if only one copy is used) | Duplicates ownership silently. Plain byte copies are in. |
 | Any allocator not on the in-list of 3.2 (in 0.17.0 that includes `FixedBufferAllocator`, `BufferFirstAllocator`, `BrkAllocator` and `MemoryPool`) | Different free and reuse semantics; out until a model table entry exists for the pinned version. |
-| Files that do not parse, or a project whose `minimum_zig_version` differs from the pinned version | A1. Today a file that does not parse is reported clean (#42); in `--sound` it is `outside`. |
+| Files that do not parse, or a project whose `minimum_zig_version` differs from the pinned version | A1. Today a file that does not parse gets `parse-error` diagnostics and exit 1, and no rules run on it (#42); in `--sound` it is `outside`. |
 
 ### 3.4 What "outside" produces
 

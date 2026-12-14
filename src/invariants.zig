@@ -71,6 +71,8 @@ test "classes: every invariant is documented in the catalog" {
 test "classes: every catalog entry names a real invariant" {
     var buf: [64]u8 = undefined;
     outer: for (catalog.all) |r| {
+        // parse-error (#42) is a diagnostic, not an invariant.
+        if (std.mem.eql(u8, r.id, "parse-error")) continue;
         for (config.all_invariants) |inv| {
             if (std.mem.eql(u8, kebab(&buf, @tagName(inv)), r.id)) continue :outer;
         }

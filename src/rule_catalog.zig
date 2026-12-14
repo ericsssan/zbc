@@ -587,6 +587,13 @@ pub const all = [_]Rule{
         .title = "`writeInt(T, @as(T, @truncate(x)))` silently drops high bits",
         .body = @embedFile("rules/misc/writeint-truncated-value.md"),
     },
+    // Not an invariant: emitted by lib.analyzeEscape when a file
+    // does not parse (#42).  Listed so --list-rules / --explain work.
+    .{
+        .id = "parse-error",
+        .title = "the file does not parse; no other rules ran on it",
+        .body = @embedFile("rules/misc/parse-error.md"),
+    },
 };
 
 /// Look up a rule by id.  Returns null on unknown id so callers can

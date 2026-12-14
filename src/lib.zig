@@ -58,6 +58,14 @@ pub fn analyzeEscape(
     var problems: std.ArrayListUnmanaged(Problem) = .empty;
     errdefer freeProblemsArrayList(gpa, &problems);
 
+    // Issue #42: a file that doesn't parse must not look clean.  Report
+    // each parse error as a `parse-error` diagnostic and skip the rules —
+    // findings on a partial tree would be unreliable.
+    if (tree.errors.len > 0) {
+        try appendParseErrors(gpa, &tree, src, &problems);
+        return problems.toOwnedSlice(gpa);
+    }
+
     // Type resolver backed by the extracted type engine.  TypeContext is
     // per-thread (see main.zig workerLoop); falls through to AST-only
     // analysis when unavailable or when init fails.
@@ -410,4 +418,81 @@ test {
     _ = @import("model/model_query.zig");
     _ = @import("cache/project_cache.zig");
     std.testing.refAllDecls(@This());
+}
+
+/// Rule id for diagnostics emitted when a file fails to parse (#42).
+pub const parse_error_rule_id = "parse-error";
+
+fn appendParseErrors(
+    gpa: std.mem.Allocator,
+    tree: *const Ast,
+    src: [:0]const u8,
+    problems: *std.ArrayListUnmanaged(Problem),
+) !void {
+    for (tree.errors) |e| {
+        if (e.is_note) continue;
+        const byte: u32 = tree.tokens.items(.start)[e.token] + tree.errorOffset(e);
+        var line: u32 = 1;
+        var col: u32 = 1;
+        for (src[0..@min(byte, src.len)]) |c| {
+            if (c == '\n') {
+                line += 1;
+                col = 1;
+            } else col += 1;
+        }
+        var aw: std.Io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        try aw.writer.writeAll("syntax error: ");
+        try tree.renderError(e, &aw.writer);
+        const msg = try aw.toOwnedSlice();
+        errdefer gpa.free(msg);
+        const pos: problem_mod.Pos = .{ .line = line, .column = col, .byte = byte };
+        try problems.append(gpa, .{
+            .rule_id = parse_error_rule_id,
+            .severity = .@"error",
+            .start = pos,
+            .end = pos,
+            .message = msg,
+        });
+    }
+}
+
+test "parse error is reported, not silently clean (#42)" {
+    const gpa = std.testing.allocator;
+    const src: [:0]const u8 = "fn x( {\n";
+    var tree = try Ast.parse(gpa, src, .{});
+    defer tree.deinit(gpa);
+    try std.testing.expect(tree.errors.len > 0);
+    var problems: std.ArrayListUnmanaged(Problem) = .empty;
+    defer freeProblemsArrayList(gpa, &problems);
+    try appendParseErrors(gpa, &tree, src, &problems);
+    try std.testing.expect(problems.items.len > 0);
+    try std.testing.expectEqualStrings(parse_error_rule_id, problems.items[0].rule_id);
+    try std.testing.expectEqual(@as(u32, 1), problems.items[0].start.line);
+    try std.testing.expect(std.mem.startsWith(u8, problems.items[0].message, "syntax error: "));
+}
+
+test "valid file yields no parse-error diagnostics (#42)" {
+    const gpa = std.testing.allocator;
+    const src: [:0]const u8 = "fn x() void {}\n";
+    var tree = try Ast.parse(gpa, src, .{});
+    defer tree.deinit(gpa);
+    var problems: std.ArrayListUnmanaged(Problem) = .empty;
+    defer freeProblemsArrayList(gpa, &problems);
+    try appendParseErrors(gpa, &tree, src, &problems);
+    try std.testing.expectEqual(@as(usize, 0), problems.items.len);
+}
+
+test "analyzeEscape on a file that does not parse returns parse-error problems (#42)" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const problems = try analyzeEscape(gpa, io, "test/parse_error/bad.zig", &DefaultConfig, null);
+    defer {
+        for (problems) |*p| p.deinit(gpa);
+        gpa.free(problems);
+    }
+    try std.testing.expect(problems.len > 0);
+    for (problems) |p| try std.testing.expectEqualStrings(parse_error_rule_id, p.rule_id);
+    try std.testing.expectEqual(@as(u32, 1), problems[0].start.line);
+    try std.testing.expect(rule_catalog_mod.lookup(parse_error_rule_id) != null);
 }
