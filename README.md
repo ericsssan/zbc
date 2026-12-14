@@ -26,10 +26,6 @@ Known limits, all tracked in the open:
   read by another function, and zbc does not follow calls for this rule
   yet ([#20](https://github.com/ericsssan/zbc/issues/20),
   [`tools/metrics`](tools/metrics/README.md)).
-- A file that does not parse with the Zig grammar zbc was built with is
-  reported as clean, with exit 0. This matters most for a standalone
-  zbc build used on code written for another Zig version
-  ([#42](https://github.com/ericsssan/zbc/issues/42)).
 - Some guards are not understood. For example, a dominating
   `std.debug.assert(x >= 1)` does not count as a zero guard for
   `index-minus-one-without-zero-guard`
@@ -89,7 +85,11 @@ zbc --list-rules
 zbc --explain <rule-id>
 ```
 
-Exit 0 if clean, 1 if problems found.
+Exit 0 if clean, 1 if problems found. A file that does not parse with
+the Zig grammar zbc was built with is reported as `parse-error`
+diagnostics (file:line:col of each syntax error) and counts as a
+problem; zbc runs no other rules on it
+([#42](https://github.com/ericsssan/zbc/issues/42)).
 
 ## Rules
 
