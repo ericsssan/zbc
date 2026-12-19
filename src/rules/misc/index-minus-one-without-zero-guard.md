@@ -42,9 +42,12 @@ std.debug.assert(sp >= 2); // or assert(sp > 0) / assert(sp != 0)
 sp -= 1;                   // sp >= 1 still holds
 stack[sp - 1] += stack[sp];
 
-if (n == 0) return;        // also unreachable, a plain break or continue out of a loop,
-_ = buf[n - 1];            // or break :label to a loop label (not break :label out of a labelled block)
+if (n == 0) return;        // also unreachable
+_ = buf[n - 1];
 ```
+
+A bare or labelled loop exit guards a later subscript only inside the loop it
+leaves and only when every path to the subscript executes the guard.
 
 An empty-body `if (n == 0) {}` is not a guard.
 
