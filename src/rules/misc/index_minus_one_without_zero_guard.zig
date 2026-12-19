@@ -1592,6 +1592,8 @@ fn hasEarlyReturnGuard(
     // The subscript inside the exit arm itself (`if (n != 0 or n == 0) return buf[n - 1];`)
     // runs where the guard holds, not after it.
     if (guardExitArm(tags, k, t).last >= t) return false;
+    // A write to the index between the guard and the use (`n = 0;`) undoes it.
+    if (writtenBetween(tags, tree, guardExitArm(tags, k, t).last + 1, t, guard_names)) return false;
     // A non-local root (a global, a field path, or an address-taken local)
     // can be written by a call between the guard's exit and the use.  A call
     // inside the exit itself (`if (gn == 0) return foo();`) does not count.
@@ -1605,6 +1607,36 @@ fn hasEarlyReturnGuard(
         if (from < t and value_range.callInTokens(tree, from, value_range.reachEnd(tree, from, t))) return false;
     }
     return true;
+}
+
+/// True when the guarded name (`n`, or `outer.inner` for a dotted guard) is
+/// assigned in [from, t).
+fn writtenBetween(
+    tags: []const std.zig.Token.Tag,
+    tree: *const Ast,
+    from: Ast.TokenIndex,
+    t: Ast.TokenIndex,
+    guard_names: []const []const u8,
+) bool {
+    var i = from;
+    while (i + 1 < t) : (i += 1) {
+        if (tags[i] != .identifier or !isAssignTok(tags[i + 1])) continue;
+        if (guard_names.len > 1) {
+            // `outer.inner = …`: match the field and its receiver.
+            if (i < 2 or tags[i - 1] != .period or tags[i - 2] != .identifier) continue;
+            var has_outer = false;
+            var has_inner = false;
+            for (guard_names) |gn| {
+                if (std.mem.eql(u8, tree.tokenSlice(i - 2), gn)) has_outer = true;
+                if (std.mem.eql(u8, tree.tokenSlice(i), gn)) has_inner = true;
+            }
+            if (has_outer and has_inner) return true;
+        } else {
+            if (i > 0 and tags[i - 1] == .period) continue;
+            if (std.mem.eql(u8, tree.tokenSlice(i), guard_names[0])) return true;
+        }
+    }
+    return false;
 }
 
 /// Token range of the exit arm of the `if` at `k`: the then-arm after the
@@ -1876,8 +1908,33 @@ fn hasExitWithin(tags: []const std.zig.Token.Tag, tree: *const Ast, from: Ast.To
         .keyword_continue, .keyword_break => {
             // `break :blk v` leaves a labelled block, after which the code
             // still runs with the guard false.  Only a loop label counts.
-            if (i + 2 < bound and tags[i + 1] == .colon and tags[i + 2] == .identifier)
-                return labelNamesLoop(tags, tree, tree.tokenSlice(i + 2), i);
+            // The exit only guards a use inside the loop it leaves: the
+            // innermost block for a bare exit, the labelled loop's body for
+            // `break :label`.  Leaving more blocks than that before `bound`
+            // means the use is after the loop.
+            var levels: u32 = 1;
+            if (i + 2 < bound and tags[i + 1] == .colon and tags[i + 2] == .identifier) {
+                const j = labelNamesLoop(tags, tree, tree.tokenSlice(i + 2), i) orelse return false;
+                var b = j;
+                var d: i64 = 0;
+                while (b < from) : (b += 1) switch (tags[b]) {
+                    .l_brace => d += 1,
+                    .r_brace => d -= 1,
+                    else => {},
+                };
+                if (d < 1) return false;
+                levels = @intCast(d);
+            }
+            var depth: i64 = 0;
+            var b = from;
+            while (b < bound) : (b += 1) switch (tags[b]) {
+                .l_brace => depth += 1,
+                .r_brace => {
+                    depth -= 1;
+                    if (depth < -@as(i64, levels - 1)) return false;
+                },
+                else => {},
+            };
             return true;
         },
         else => return false,
@@ -1886,7 +1943,7 @@ fn hasExitWithin(tags: []const std.zig.Token.Tag, tree: *const Ast, from: Ast.To
 
 /// Is `label` declared as `label: while`/`label: for` (optionally `inline`)
 /// before `before`?  A labelled block (`label: {`) is not a loop.
-fn labelNamesLoop(tags: []const std.zig.Token.Tag, tree: *const Ast, label: []const u8, before: Ast.TokenIndex) bool {
+fn labelNamesLoop(tags: []const std.zig.Token.Tag, tree: *const Ast, label: []const u8, before: Ast.TokenIndex) ?Ast.TokenIndex {
     var j = before;
     while (j > 0) {
         j -= 1;
@@ -1894,9 +1951,9 @@ fn labelNamesLoop(tags: []const std.zig.Token.Tag, tree: *const Ast, label: []co
         if (!std.mem.eql(u8, tree.tokenSlice(j), label)) continue;
         var n = j + 2;
         if (tags[n] == .keyword_inline) n += 1;
-        return tags[n] == .keyword_while or tags[n] == .keyword_for;
+        return if (tags[n] == .keyword_while or tags[n] == .keyword_for) j else null;
     }
-    return false;
+    return null;
 }
 
 /// True when `IDENT [ 0 ]` appears within 40 tokens before `t` and IDENT
@@ -3899,6 +3956,88 @@ test "index-minus-one-without-zero-guard: #63 labelled break is not a function e
         \\        break :blk buf[n - 1];
         \\    };
         \\    return x;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #78 loop exit does not guard a use after the loop" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    while (true) {
+        \\        if (n == 0) break;
+        \\        break;
+        \\    }
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    for (buf) |_| {
+        \\        if (n == 0) continue;
+        \\    }
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+    try testing.expectNoFire(check,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    var s: u8 = 0;
+        \\    for (buf) |_| {
+        \\        if (n == 0) continue;
+        \\        s +%= buf[n - 1];
+        \\    }
+        \\    return s;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #78 labelled loop exit guards only inside that loop" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    outer: while (true) {
+        \\        while (true) {
+        \\            if (n == 0) break :outer;
+        \\            break :outer;
+        \\        }
+        \\    }
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+    try testing.expectNoFire(check,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    var s: u8 = 0;
+        \\    outer: for (buf) |_| {
+        \\        for (buf) |_| {
+        \\            if (n == 0) continue :outer;
+        \\        }
+        \\        s +%= buf[n - 1];
+        \\    }
+        \\    return s;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #78 write between guard and use" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n0: usize) u8 {
+        \\    var n = n0;
+        \\    if (n == 0) return 0;
+        \\    n = 0;
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+    try testing.expectNoFire(check,
+        \\fn f(buf: []const u8, n0: usize) u8 {
+        \\    var n = n0;
+        \\    if (n == 0) return 0;
+        \\    const m: u8 = @truncate(n);
+        \\    return buf[n - 1] +% m;
         \\}
         \\
     );
