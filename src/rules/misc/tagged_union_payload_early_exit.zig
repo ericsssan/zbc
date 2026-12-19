@@ -155,7 +155,7 @@ fn frameLocalUnobservedOnExit(
                 // receiver takes `&x` (or `&x.a...`, a pointer into
                 // `x`) implicitly, so the address may escape (#60).
                 // A period before the name makes it a field in another chain.
-                if (t == first or tags[t - 1] == .period) continue;
+                if (t > 0 and tags[t - 1] == .period) continue;
                 if (std.mem.eql(u8, tree.tokenSlice(t), name)) {
                     var k = t + 1;
                     while (k + 2 <= last and tags[k] == .period and tags[k + 1] == .identifier) : (k += 2) {
