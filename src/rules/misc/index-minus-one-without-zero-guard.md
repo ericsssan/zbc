@@ -46,8 +46,10 @@ if (n == 0) return;        // also unreachable
 _ = buf[n - 1];
 ```
 
-A bare or labelled loop exit guards a later subscript only inside the loop it
-leaves and only when every path to the subscript executes the guard.
+Every path to the subscript must execute the guard. If a return guard is
+inside a conditional branch, a subscript reached by skipping that branch
+can still warn. A loop exit or a break from a labelled block can guard
+a later subscript inside its target body.
 
 An empty-body `if (n == 0) {}` is not a guard.
 
