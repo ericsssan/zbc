@@ -53,8 +53,9 @@
 //!
 //!   4. Early-exit guard (window 45): `if (GUARD == 0)` whose then-arm starts
 //!      with `return`, a plain `break` or `continue` out of a loop, or
-//!      `break :label` to a loop label (not `break :label` out of a labelled
-//!      block).  Covers `if (i == 0) continue; arr[i - 1]` in loop bodies.
+//!      a labelled exit. The guard must precede the subscript in the same
+//!      statement block. A break or continue also requires the subscript to
+//!      be inside the target's body. Covers `if (i == 0) continue; arr[i - 1]`.
 //!      An empty-body `if (n == 0) {}` is not a guard.
 //!
 //!   5. Comptime context (window 5): `keyword_comptime` within 5 tokens of `[`.
@@ -875,13 +876,14 @@ fn collectGuardedRanges(
         // When the condition is `IDENT < OTHER + N` (N ≥ 1), the then_expr
         // returns, and there is no else branch, execution
         // past the if guarantees IDENT ≥ OTHER + N ≥ N ≥ 1.
-        // Record [after_if, body_last] as guarded for IDENT.
+        // Record the rest of the guard's enclosing statement block for IDENT.
         //
         // Covers patterns like:
         //   `if (end < start + 2) return null;` → end ≥ 2 after
         if (ifd.ast.else_expr == .none) {
             const then_first_tag = ttags[tree.firstToken(ifd.ast.then_expr)];
-            if (then_first_tag == .keyword_return) {
+            if (then_first_tag == .keyword_return) range: {
+                const block_end = guardBlockEnd(tree, tree.nodeMainToken(node)) orelse break :range;
                 var ct2 = cf;
                 while (ct2 + 4 <= cl) : (ct2 += 1) {
                     if (ttags[ct2] != .identifier) continue;
@@ -892,13 +894,13 @@ fn collectGuardedRanges(
                     const n_val = std.fmt.parseUnsigned(u64, tree.tokenSlice(ct2 + 4), 0) catch 0;
                     if (n_val < 1) continue;
                     const after_if = tree.lastToken(node) + 1;
-                    if (after_if <= body_last) {
+                    if (after_if <= block_end) {
                         try out.append(gpa, .{
                             .names = .{ tree.tokenSlice(ct2), "", "" },
                             .n = 1,
                             .pair = false,
                             .first = after_if,
-                            .last = body_last,
+                            .last = block_end,
                         });
                     }
                     ct2 += 4;
@@ -1895,24 +1897,44 @@ fn hasExitWithin(
     var exit = from;
     if (exit < use and tags[exit] == .l_brace) exit += 1;
     if (exit >= use) return false;
+    switch (tags[exit]) {
+        .keyword_return, .keyword_continue, .keyword_break => {},
+        else => return false,
+    }
+    const block_end = guardBlockEnd(tree, guard) orelse return false;
+    if (use > block_end) return false;
     return switch (tags[exit]) {
         .keyword_return => true,
-        .keyword_continue, .keyword_break => loopExitGuardsUse(tree, guard, exit, use),
-        else => false,
+        .keyword_continue, .keyword_break => exitTargetContainsUse(tree, exit, use),
+        else => unreachable,
     };
 }
 
-fn loopExitGuardsUse(tree: *const Ast, guard: Ast.TokenIndex, exit: Ast.TokenIndex, use: Ast.TokenIndex) bool {
+/// Only a direct statement of a block is necessarily evaluated before later
+/// statements in that block. This excludes unbraced conditional arms.
+fn guardBlockEnd(tree: *const Ast, guard: Ast.TokenIndex) ?Ast.TokenIndex {
+    for (1..tree.nodes.len) |index| {
+        const node: Ast.Node.Index = @enumFromInt(index);
+        var buffer: [2]Ast.Node.Index = undefined;
+        const stmts = tree.blockStatements(&buffer, node) orelse continue;
+        if (tree.nodeMainToken(node) >= guard or tree.lastToken(node) < guard) continue;
+        for (stmts) |stmt| {
+            if (tree.nodeMainToken(stmt) == guard) return tree.lastToken(node);
+        }
+    }
+    return null;
+}
+
+fn exitTargetContainsUse(tree: *const Ast, exit: Ast.TokenIndex, use: Ast.TokenIndex) bool {
     const tags = tree.tokens.items(.tag);
     const label = if (tags[exit + 1] == .colon) tree.tokenSlice(exit + 2) else null;
     var target_start: Ast.TokenIndex = 0;
     var target_end: Ast.TokenIndex = 0;
-    var guard_block_contains_use = false;
 
     for (1..tree.nodes.len) |index| {
         const node: Ast.Node.Index = @enumFromInt(index);
-        const Loop = struct { body: Ast.Node.Index, label: ?Ast.TokenIndex };
-        const loop: Loop = switch (tree.nodeTag(node)) {
+        const Target = struct { body: Ast.Node.Index, label: ?Ast.TokenIndex };
+        const target: Target = switch (tree.nodeTag(node)) {
             .while_simple, .while_cont, .@"while" => blk: {
                 const full = tree.fullWhile(node).?;
                 break :blk .{ .body = full.ast.then_expr, .label = full.label_token };
@@ -1921,31 +1943,26 @@ fn loopExitGuardsUse(tree: *const Ast, guard: Ast.TokenIndex, exit: Ast.TokenInd
                 const full = tree.fullFor(node).?;
                 break :blk .{ .body = full.ast.then_expr, .label = full.label_token };
             },
-            .block, .block_semicolon, .block_two, .block_two_semicolon => {
-                // A direct statement of a block executes before later statements
-                // in that block. A guard nested in a conditional or a loop that
-                // may be skipped cannot establish a fact outside its own block.
-                if (tree.firstToken(node) >= guard or tree.lastToken(node) < use) continue;
-                var buffer: [2]Ast.Node.Index = undefined;
-                for (tree.blockStatements(&buffer, node).?) |stmt| {
-                    if (tree.nodeMainToken(stmt) == guard) guard_block_contains_use = true;
-                }
-                continue;
+            .block, .block_semicolon, .block_two, .block_two_semicolon => blk: {
+                if (label == null or tags[exit] != .keyword_break) continue;
+                const first = tree.firstToken(node);
+                if (first == tree.nodeMainToken(node)) continue;
+                break :blk .{ .body = node, .label = first };
             },
             else => continue,
         };
         if (label) |name| {
-            const label_token = loop.label orelse continue;
+            const label_token = target.label orelse continue;
             if (!std.mem.eql(u8, tree.tokenSlice(label_token), name)) continue;
         }
-        const first = tree.firstToken(loop.body);
+        const first = tree.firstToken(target.body);
         if (first > exit or first < target_start) continue;
-        const last = tree.lastToken(loop.body);
+        const last = tree.lastToken(target.body);
         if (last < exit) continue;
         target_start = first;
         target_end = last;
     }
-    return guard_block_contains_use and target_start <= guard and use <= target_end;
+    return use <= target_end;
 }
 
 /// True when `IDENT [ 0 ]` appears within 40 tokens before `t` and IDENT
@@ -4046,6 +4063,66 @@ test "index-minus-one-without-zero-guard: #78 labelled loop exit guards only ins
         \\        }
         \\    }
         \\    return s;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #81 void break guards only inside its labelled block" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    blk: {
+        \\        if (n == 0) break :blk;
+        \\    }
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+    try testing.expectNoFire(check,
+        \\fn f(buf: []const u8, n: usize) u8 {
+        \\    blk: {
+        \\        if (n == 0) break :blk;
+        \\        return buf[n - 1];
+        \\    }
+        \\    return 0;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: #81 return guard must dominate the subscript" {
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize, c: bool) u8 {
+        \\    if (c) {
+        \\        if (n == 0) return 0;
+        \\    }
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize, c: bool) u8 {
+        \\    if (c) if (n == 0) return 0;
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+    try testing.expectFires(check, R,
+        \\fn f(buf: []const u8, n: usize, start: usize, c: bool) u8 {
+        \\    if (c) {
+        \\        if (n < start + 1) return 0;
+        \\    }
+        \\    return buf[n - 1];
+        \\}
+        \\
+    );
+    try testing.expectNoFire(check,
+        \\fn f(buf: []const u8, n: usize, c: bool) u8 {
+        \\    if (c) {
+        \\        if (n == 0) return 0;
+        \\        return buf[n - 1];
+        \\    }
+        \\    return 0;
         \\}
         \\
     );
