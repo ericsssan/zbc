@@ -491,6 +491,13 @@ fn analyzeNode(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!
     const tree = o.tree;
     switch (tree.nodeTag(node)) {
         .block, .block_semicolon, .block_two, .block_two_semicolon => {
+            // A break to this block reaches the following statement. Facts
+            // learned on fallthrough alone cannot describe that path.
+            if (!o.tokenInNode(node) and blockHasLocalBreak(tree, node)) {
+                dropLoopMutated(o, node, st);
+                dropTargetAtCall(o, tree.firstToken(node), tree.lastToken(node) + 1, st);
+                return .{};
+            }
             var buf: [2]Ast.Node.Index = undefined;
             return analyzeSeq(o, blockStmts(tree, node, &buf), st);
         },
@@ -557,6 +564,20 @@ fn analyzeNode(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!
             return .{};
         },
     }
+}
+
+fn blockHasLocalBreak(tree: *const Ast, node: Ast.Node.Index) bool {
+    const label = tree.firstToken(node);
+    const brace = tree.nodeMainToken(node);
+    if (label == brace) return false;
+    const name = tree.tokenSlice(label);
+    const last = tree.lastToken(node);
+    var tok = brace + 1;
+    while (tok + 2 < last) : (tok += 1) {
+        if (tree.tokenTag(tok) == .keyword_break and tree.tokenTag(tok + 1) == .colon and
+            std.mem.eql(u8, tree.tokenSlice(tok + 2), name)) return true;
+    }
+    return false;
 }
 
 fn analyzeSeq(o: *Oracle, stmts: []const Ast.Node.Index, st: *State) error{OutOfMemory}!Flow {
