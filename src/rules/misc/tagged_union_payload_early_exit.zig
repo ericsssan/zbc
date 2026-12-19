@@ -154,7 +154,8 @@ fn frameLocalUnobservedOnExit(
                 // `x.method(...)` / `x.a.b.method(...)`: a `*Self`
                 // receiver takes `&x` (or `&x.a...`, a pointer into
                 // `x`) implicitly, so the address may escape (#60).
-                // Treat any method-call chain rooted at `x` as an escape.
+                // A period before the name makes it a field in another chain.
+                if (t > 0 and tags[t - 1] == .period) continue;
                 if (std.mem.eql(u8, tree.tokenSlice(t), name)) {
                     var k = t + 1;
                     while (k + 2 <= last and tags[k] == .period and tags[k + 1] == .identifier) : (k += 2) {
@@ -413,6 +414,48 @@ test "tagged-union-payload-early-exit: field read without a call on a frame-loca
         \\    x = .{ .b = try init() };
         \\}
         \\fn init() !*u32 { return error.Failed; }
+        \\
+    );
+}
+
+test "tagged-union-payload-early-exit: qualified receiver with the same name as the local does not fire (#65)" {
+    try testing.expectNoFire(check,
+        \\const Payload = struct {
+        \\    value: u32 = 0,
+        \\    fn borrow(p: *Payload) *u32 { return &p.value; }
+        \\};
+        \\const Buffer = union(enum) { ready: Payload, result: u32 };
+        \\const Owner = struct {
+        \\    buf: Buffer,
+        \\    fn update(self: *Owner, out: **u32) !void {
+        \\        var buf: Buffer = .{ .ready = .{} };
+        \\        out.* = self.buf.ready.borrow();
+        \\        buf = .{ .result = try compute() };
+        \\        out.*.* = buf.result;
+        \\    }
+        \\};
+        \\fn compute() !u32 { return error.Failed; }
+        \\
+    );
+}
+
+test "tagged-union-payload-early-exit: bare local receiver with the same name as a field fires (#65)" {
+    try testing.expectFires(check, R,
+        \\const Payload = struct {
+        \\    value: u32 = 0,
+        \\    fn borrow(p: *Payload) *u32 { return &p.value; }
+        \\};
+        \\const Buffer = union(enum) { ready: Payload, result: u32 };
+        \\const Owner = struct {
+        \\    buf: Buffer,
+        \\    fn update(self: *Owner, out: **u32) !void {
+        \\        var buf: Buffer = .{ .ready = .{} };
+        \\        out.* = buf.ready.borrow();
+        \\        buf = .{ .result = try compute() };
+        \\        self.buf = buf;
+        \\    }
+        \\};
+        \\fn compute() !u32 { return error.Failed; }
         \\
     );
 }
