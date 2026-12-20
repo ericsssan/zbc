@@ -232,7 +232,7 @@ fn chainMayBorrowReceiver(
                 t += 2;
             },
             .l_bracket => {
-                const end = indexedReceiverEnd(tree, root, t) orelse break;
+                const end = indexedArrayReceiverEnd(tree, cache, root, t) orelse break;
                 t = end + 1;
             },
             else => break,
@@ -241,12 +241,24 @@ fn chainMayBorrowReceiver(
     return false;
 }
 
-fn indexedReceiverEnd(tree: *const Ast, root: Ast.TokenIndex, bracket: Ast.TokenIndex) ?Ast.TokenIndex {
-    // An array access keeps the receiver chain rooted at the same expression.
+fn indexedArrayReceiverEnd(
+    tree: *const Ast,
+    cache: *const file_cache_mod.FileCache,
+    root: Ast.TokenIndex,
+    bracket: Ast.TokenIndex,
+) ?Ast.TokenIndex {
+    const resolver = cache.zls orelse return null;
     for (tree.nodes.items(.tag), tree.nodes.items(.main_token), 0..) |tag, main, i| {
         if (tag != .array_access or main != bracket) continue;
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
-        if (tree.firstToken(node) == root) return tree.lastToken(node);
+        if (tree.firstToken(node) != root) continue;
+
+        // A slice or pointer borrows from its backing storage when indexed.
+        // Follow the chain only when the indexed value stores its elements inline.
+        const operand = tree.nodeData(node).node_and_node[0];
+        const resolved = (resolver.analyser.resolveTypeOfNode(.of(operand, resolver.handle)) catch return null) orelse
+            return null;
+        return if (resolved.data == .array) tree.lastToken(node) else null;
     }
     return null;
 }

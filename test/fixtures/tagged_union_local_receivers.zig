@@ -105,3 +105,19 @@ pub fn indexedValueReceiver(i: usize, compute: *const fn () anyerror!u32) !u32 {
     state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
     return before + state.result;
 }
+
+const IndirectState = union(enum) { slice: []Payload, many: [*]Payload, result: u32 };
+
+pub fn indexedSliceReceiver(items: []Payload, i: usize, out: **const u32, compute: *const fn () anyerror!u32) !u32 {
+    var state: IndirectState = .{ .slice = items };
+    out.* = state.slice[i].borrow();
+    state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
+    return state.result;
+}
+
+pub fn indexedManyPointerReceiver(items: [*]Payload, i: usize, out: **const u32, compute: *const fn () anyerror!u32) !u32 {
+    var state: IndirectState = .{ .many = items };
+    out.* = state.many[i].borrow();
+    state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
+    return state.result;
+}
