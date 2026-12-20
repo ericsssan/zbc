@@ -40,7 +40,6 @@ pub fn check(
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
     _ = config;
-    _ = cache;
 
     var node_idx: u32 = 1;
     while (node_idx < tree.nodes.len) : (node_idx += 1) {
@@ -48,13 +47,14 @@ pub fn check(
         if (tree.nodeTag(node) != .fn_decl) continue;
         if (returnsType(tree, node)) continue;
         const body = bodyOf(tree, node) orelse continue;
-        try checkBody(gpa, tree, body, problems);
+        try checkBody(gpa, tree, cache, body, problems);
     }
 }
 
 fn checkBody(
     gpa: std.mem.Allocator,
     tree: *const Ast,
+    cache: *file_cache_mod.FileCache,
     body: Ast.Node.Index,
     problems: *std.ArrayListUnmanaged(Problem),
 ) !void {
@@ -107,7 +107,7 @@ fn checkBody(
         // unless a `defer`/`errdefer` reads it on the way out, or its
         // address escapes (`&x`).  Skip the frame-local case only.
         if (lhs_start == lhs_end and
-            frameLocalUnobservedOnExit(tree, first, last, tree.tokenSlice(lhs_end)))
+            frameLocalUnobservedOnExit(tree, cache, first, last, lhs_end))
         {
             t = rbrace;
             continue;
@@ -125,42 +125,62 @@ fn checkBody(
     }
 }
 
-/// True iff `name` is declared `var <name>` inside `[first, last]`
-/// (a frame-local, not a container-level global), no `defer` /
-/// `errdefer` in the body mentions it, and its address is never
-/// taken (`&name`, or implicitly by a method call `name.m(...)` or
-/// `name.f.m(...)`, whose `*Self` receiver points into `name`).  Then an early exit leaves the half-written
-/// union in a dead frame slot that nothing reads.
+/// A frame-local dies on exit unless its address can escape or a
+/// defer can observe it. Only inspect uses in the declaration's scope.
 fn frameLocalUnobservedOnExit(
     tree: *const Ast,
+    cache: *file_cache_mod.FileCache,
     first: Ast.TokenIndex,
     last: Ast.TokenIndex,
-    name: []const u8,
+    lhs: Ast.TokenIndex,
 ) bool {
     const tags = tree.tokens.items(.tag);
-    var declared = false;
-    var t: Ast.TokenIndex = first;
-    while (t < last) : (t += 1) {
+    const name = tree.tokenSlice(lhs);
+    var decl = lhs;
+    var depth: u32 = 0;
+    // Walk outward from the assignment, skipping blocks that have ended.
+    while (decl > first) {
+        decl -= 1;
+        switch (tags[decl]) {
+            .r_brace => depth += 1,
+            .l_brace => if (depth > 0) {
+                depth -= 1;
+            },
+            .keyword_var => if (depth == 0 and tags[decl + 1] == .identifier and
+                std.mem.eql(u8, tree.tokenSlice(decl + 1), name)) break,
+            else => {},
+        }
+    }
+    if (decl == first) return false;
+    const init_end = tokens.findStmtSemicolon(tags, decl, lhs) orelse return false;
+
+    var t = init_end + 1;
+    while (t <= last) : (t += 1) {
         switch (tags[t]) {
-            .keyword_var => {
-                if (tags[t + 1] == .identifier and std.mem.eql(u8, tree.tokenSlice(t + 1), name))
-                    declared = true;
+            .l_brace => depth += 1,
+            .r_brace => {
+                if (depth == 0) break;
+                depth -= 1;
             },
             .ampersand => {
-                if (tags[t + 1] == .identifier and std.mem.eql(u8, tree.tokenSlice(t + 1), name))
-                    return false;
+                // Grouping does not change which local owns the borrowed storage.
+                var root = t + 1;
+                while (root < last and tags[root] == .l_paren) : (root += 1) {}
+                if (tags[root] != .identifier or !std.mem.eql(u8, tree.tokenSlice(root), name)) continue;
+
+                // A binary mask can have the same tokens on its right-hand side.
+                for (tree.nodes.items(.tag), tree.nodes.items(.main_token)) |tag, main| {
+                    if (tag == .address_of and main == t) return false;
+                }
             },
             .identifier => {
-                // `x.method(...)` / `x.a.b.method(...)`: a `*Self`
-                // receiver takes `&x` (or `&x.a...`, a pointer into
-                // `x`) implicitly, so the address may escape (#60).
-                // A period before the name makes it a field in another chain.
+                // A period before the name makes it a field in another chain (#83).
                 if (t > 0 and tags[t - 1] == .period) continue;
-                if (std.mem.eql(u8, tree.tokenSlice(t), name)) {
-                    var k = t + 1;
-                    while (k + 2 <= last and tags[k] == .period and tags[k + 1] == .identifier) : (k += 2) {
-                        if (tags[k + 2] == .l_paren) return false;
-                    }
+                if (!std.mem.eql(u8, tree.tokenSlice(t), name)) continue;
+                var k = t + 1;
+                while (k + 2 <= last and tags[k] == .period and tags[k + 1] == .identifier) : (k += 2) {
+                    if (tags[k + 2] == .l_paren and !callDoesNotBorrowReceiver(tree, cache, t, k))
+                        return false;
                 }
             },
             .keyword_defer, .keyword_errdefer => {
@@ -186,7 +206,32 @@ fn frameLocalUnobservedOnExit(
             else => {},
         }
     }
-    return declared;
+    return true;
+}
+
+/// A function-pointer field is loaded and called without an implicit
+/// receiver. A method with a value receiver only reads the receiver.
+/// Keep treating unresolved calls and pointer receivers as possible escapes.
+fn callDoesNotBorrowReceiver(
+    tree: *const Ast,
+    cache: *const file_cache_mod.FileCache,
+    root: Ast.TokenIndex,
+    dot: Ast.TokenIndex,
+) bool {
+    const resolver = cache.zls orelse return false;
+    for (tree.nodes.items(.tag), tree.nodes.items(.main_token), 0..) |tag, main, index| {
+        if (tag != .field_access or main != dot) continue;
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(index));
+        if (tree.firstToken(node) != root) continue;
+        const resolved = (resolver.analyser.resolveTypeOfNode(.of(node, resolver.handle)) catch return false) orelse
+            return false;
+        return switch (resolved.data) {
+            .pointer => |ptr| ptr.elem_ty.isFunc(),
+            .function => |function| function.parameters.len > 0 and function.parameters[0].type.data == .container,
+            else => false,
+        };
+    }
+    return false;
 }
 
 /// True iff the anonymous literal at `period_tok` (`.` followed by `{`)
