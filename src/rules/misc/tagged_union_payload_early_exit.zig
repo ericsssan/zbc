@@ -168,20 +168,16 @@ fn frameLocalUnobservedOnExit(
                 while (root < last and tags[root] == .l_paren) : (root += 1) {}
                 if (tags[root] != .identifier or !std.mem.eql(u8, tree.tokenSlice(root), name)) continue;
 
-                // A binary mask can have the same tokens on its right-hand side.
-                for (tree.nodes.items(.tag), tree.nodes.items(.main_token)) |tag, main| {
-                    if (tag == .address_of and main == t) return false;
-                }
+                if (isAddressOf(tree, t)) return false;
             },
             .identifier => {
                 // A period before the name makes it a field in another chain (#83).
                 if (t > 0 and tags[t - 1] == .period) continue;
                 if (!std.mem.eql(u8, tree.tokenSlice(t), name)) continue;
-                var k = t + 1;
-                while (k + 2 <= last and tags[k] == .period and tags[k + 1] == .identifier) : (k += 2) {
-                    if (tags[k + 2] == .l_paren and !callDoesNotBorrowReceiver(tree, cache, t, k))
-                        return false;
-                }
+                if (chainMayBorrowReceiver(tree, cache, t, t + 1, last)) return false;
+            },
+            .keyword_switch => {
+                if (switchCaptureMayEscape(tree, cache, t, decl + 1)) return false;
             },
             .keyword_defer, .keyword_errdefer => {
                 // Body: `{ ... }` block (after an optional `|err|`)
@@ -207,6 +203,116 @@ fn frameLocalUnobservedOnExit(
         }
     }
     return true;
+}
+
+fn isAddressOf(tree: *const Ast, token: Ast.TokenIndex) bool {
+    // A binary mask can have the same tokens on its right-hand side.
+    for (tree.nodes.items(.tag), tree.nodes.items(.main_token)) |tag, main| {
+        if (tag == .address_of and main == token) return true;
+    }
+    return false;
+}
+
+fn chainMayBorrowReceiver(
+    tree: *const Ast,
+    cache: *const file_cache_mod.FileCache,
+    root: Ast.TokenIndex,
+    start: Ast.TokenIndex,
+    last: Ast.TokenIndex,
+) bool {
+    const tags = tree.tokens.items(.tag);
+    var dot = start;
+    while (dot + 2 <= last and tags[dot] == .period and tags[dot + 1] == .identifier) : (dot += 2) {
+        if (tags[dot + 2] == .l_paren and !callDoesNotBorrowReceiver(tree, cache, root, dot))
+            return true;
+    }
+    return false;
+}
+
+fn switchCaptureMayEscape(
+    tree: *const Ast,
+    cache: *const file_cache_mod.FileCache,
+    switch_token: Ast.TokenIndex,
+    decl: Ast.TokenIndex,
+) bool {
+    const tags = tree.tokens.items(.tag);
+    if (tags[switch_token + 1] != .l_paren or
+        !namesBinding(tree, cache, switch_token + 2, decl)) return false;
+
+    for (tree.nodes.items(.main_token), 0..) |main, i| {
+        if (main != switch_token) continue;
+        const sw = tree.fullSwitch(@fromBackingInt(@intCast(i))) orelse continue;
+        if (tree.nodeTag(sw.ast.condition) != .identifier) return false;
+
+        for (sw.ast.cases) |case_node| {
+            const arm = tree.fullSwitchCase(case_node) orelse continue;
+            const capture = arm.payload_token orelse continue;
+            if (tags[capture] != .asterisk) continue;
+            if (captureMayEscape(tree, cache, capture + 1, arm.ast.target_expr)) return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+fn captureMayEscape(
+    tree: *const Ast,
+    cache: *const file_cache_mod.FileCache,
+    capture: Ast.TokenIndex,
+    arm: Ast.Node.Index,
+) bool {
+    const tags = tree.tokens.items(.tag);
+    const last = tree.lastToken(arm);
+    var t = tree.firstToken(arm);
+    while (t <= last) : (t += 1) {
+        if (tags[t] == .ampersand) {
+            var root = t + 1;
+            while (root < last and tags[root] == .l_paren) : (root += 1) {}
+            if (root <= last and namesBinding(tree, cache, root, capture) and isAddressOf(tree, t))
+                return true;
+        }
+        if (t > 0 and tags[t - 1] == .period) continue;
+        if (!namesBinding(tree, cache, t, capture)) continue;
+
+        // Only grouping parentheses belong to the base. In f((p)).field,
+        // the outer parentheses pass the pointer to f.
+        var root = t;
+        var end = t;
+        grouping: while (root > 0 and end < last and tags[root - 1] == .l_paren and tags[end + 1] == .r_paren) {
+            for (tree.nodes.items(.tag), tree.nodes.items(.main_token), 0..) |tag, main, i| {
+                if (tag != .grouped_expression or main != root - 1) continue;
+                const group: Ast.Node.Index = @fromBackingInt(@intCast(i));
+                if (tree.nodeData(group).node_and_token[1] != end + 1) continue;
+                root -= 1;
+                end += 1;
+                continue :grouping;
+            }
+            break;
+        }
+
+        // Using the pointer itself can expose the union storage. A field or
+        // dereference reads through it unless a subsequent call borrows it.
+        const next = tags[end + 1];
+        if (next != .period and next != .period_asterisk) return true;
+        const start = end + 1 + @as(Ast.TokenIndex, @intFromBool(next == .period_asterisk));
+        if (chainMayBorrowReceiver(tree, cache, root, start, last)) return true;
+    }
+    return false;
+}
+
+fn namesBinding(
+    tree: *const Ast,
+    cache: *const file_cache_mod.FileCache,
+    use: Ast.TokenIndex,
+    decl: Ast.TokenIndex,
+) bool {
+    if (tree.tokenTag(use) != .identifier) return false;
+    const name = tree.tokenSlice(use);
+    if (!std.mem.eql(u8, name, tree.tokenSlice(decl))) return false;
+    const resolver = cache.zls orelse return true;
+    const resolved = (resolver.analyser.lookupSymbolGlobal(resolver.handle, name, tree.tokenStart(use)) catch return true) orelse
+        return true;
+    return resolved.nameToken() == decl;
 }
 
 /// A function-pointer field is loaded and called without an implicit
