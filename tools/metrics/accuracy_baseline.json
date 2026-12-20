@@ -2,17 +2,17 @@
   "corpus": [
     "test/fixtures"
   ],
-  "files": 39,
+  "files": 40,
   "labels": {
-    "expect": 64,
-    "expect_not": 98
+    "expect": 66,
+    "expect_not": 101
   },
   "overall": {
-    "tp": 62,
+    "tp": 64,
     "fp": 0,
     "fn": 2,
     "precision": 1.0,
-    "recall": 0.9688
+    "recall": 0.9697
   },
   "rules": {
     "aliased-heap-dupe": {
@@ -240,7 +240,7 @@
       "recall": 1.0
     },
     "tagged-union-payload-early-exit": {
-      "tp": 1,
+      "tp": 3,
       "fp": 0,
       "fn": 0,
       "precision": 1.0,
@@ -334,6 +334,8 @@
       "slice-of-arena-into-heap\ttest/fixtures/slice_of_arena_into_heap.zig:29",
       "slice-of-arena-into-heap\ttest/fixtures/slice_of_arena_into_heap.zig:37",
       "stack-fallback-escape\ttest/fixtures/stack_fallback_escape.zig:26",
+      "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:49",
+      "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:56",
       "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_payload_early_exit.zig:35",
       "tagged-union-retag-with-old-payload-read\ttest/fixtures/tagged_union_retag_with_old_payload_read.zig:20",
       "union-deinit-without-inert-reset\ttest/fixtures/union_deinit_without_inert_reset.zig:24",
@@ -408,6 +410,8 @@
     "slice-of-arena-into-heap\ttest/fixtures/slice_of_arena_into_heap.zig:29": "057b760ceb21",
     "slice-of-arena-into-heap\ttest/fixtures/slice_of_arena_into_heap.zig:37": "31ffabc445d5",
     "stack-fallback-escape\ttest/fixtures/stack_fallback_escape.zig:26": "b329f79ddfb3",
+    "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:49": "69544576a281",
+    "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:56": "38adf2e0b91b",
     "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_payload_early_exit.zig:35": "78e2d8b351f2",
     "tagged-union-retag-with-old-payload-read\ttest/fixtures/tagged_union_retag_with_old_payload_read.zig:20": "819e1866394c",
     "union-deinit-without-inert-reset\ttest/fixtures/union_deinit_without_inert_reset.zig:24": "cd963bb47b97",

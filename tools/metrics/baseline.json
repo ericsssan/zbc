@@ -1,6 +1,6 @@
 {
   "corpus": "test/fixtures",
-  "total": 62,
+  "total": 64,
   "per_rule": {
     "aliased-heap-dupe": 1,
     "arraylist-items-slice": 3,
@@ -34,7 +34,7 @@
     "sentinel-strip-free-size-mismatch": 1,
     "slice-of-arena-into-heap": 3,
     "stack-fallback-escape": 1,
-    "tagged-union-payload-early-exit": 1,
+    "tagged-union-payload-early-exit": 3,
     "tagged-union-retag-with-old-payload-read": 1,
     "union-deinit-without-inert-reset": 1,
     "unreleased-factory-handle": 1,
@@ -98,6 +98,8 @@
     "slice-of-arena-into-heap\ttest/fixtures/slice_of_arena_into_heap.zig\t29\t47",
     "slice-of-arena-into-heap\ttest/fixtures/slice_of_arena_into_heap.zig\t37\t52",
     "stack-fallback-escape\ttest/fixtures/stack_fallback_escape.zig\t26\t5",
+    "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig\t49\t26",
+    "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig\t56\t26",
     "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_payload_early_exit.zig\t35\t17",
     "tagged-union-retag-with-old-payload-read\ttest/fixtures/tagged_union_retag_with_old_payload_read.zig\t20\t50",
     "union-deinit-without-inert-reset\ttest/fixtures/union_deinit_without_inert_reset.zig\t24\t14",

@@ -1,0 +1,58 @@
+// Receiver reads and address escapes for ericsssan/zbc#65, item 1.
+const Payload = struct {
+    callback: *const fn () u32 = value,
+    n: u32 = 1,
+
+    fn len(self: @This()) u32 {
+        return self.n;
+    }
+
+    fn borrow(self: *const @This()) *const u32 {
+        return &self.n;
+    }
+};
+
+const State = union(enum) { ready: Payload, result: u32 };
+
+fn value() u32 {
+    return 1;
+}
+
+pub fn callbackField(compute: *const fn () anyerror!u32) !u32 {
+    var state: State = .{ .ready = .{} };
+    const before = state.ready.callback();
+    state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
+    return before + state.result;
+}
+
+pub fn valueReceiver(compute: *const fn () anyerror!u32) !u32 {
+    var state: State = .{ .ready = .{} };
+    const before = state.ready.len();
+    state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
+    return before + state.result;
+}
+
+pub fn separateLocal(out: **const u32, compute: *const fn () anyerror!u32) !u32 {
+    {
+        var state: State = .{ .ready = .{} };
+        out.* = state.ready.borrow();
+        state.ready.n = value();
+    }
+    var state: State = .{ .ready = .{} };
+    state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
+    return state.result;
+}
+
+pub fn pointerReceiver(out: **const u32, compute: *const fn () anyerror!u32) !u32 {
+    var state: State = .{ .ready = .{} };
+    out.* = state.ready.borrow();
+    state = .{ .result = try compute() }; // zbc-expect: tagged-union-payload-early-exit
+    return state.result;
+}
+
+pub fn explicitAddress(register: *const fn (*const State) void, compute: *const fn () anyerror!u32) !u32 {
+    var state: State = .{ .ready = .{} };
+    register(&state);
+    state = .{ .result = try compute() }; // zbc-expect: tagged-union-payload-early-exit
+    return state.result;
+}
