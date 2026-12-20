@@ -174,7 +174,8 @@ fn frameLocalUnobservedOnExit(
                 // A period before the name makes it a field in another chain (#83).
                 if (t > 0 and tags[t - 1] == .period) continue;
                 if (!std.mem.eql(u8, tree.tokenSlice(t), name)) continue;
-                if (chainMayBorrowReceiver(tree, cache, t, t + 1, last)) return false;
+                const receiver = groupedIdentifierSpan(tree, t, last);
+                if (chainMayBorrowReceiver(tree, cache, receiver.first, receiver.last + 1, last)) return false;
             },
             .keyword_switch => {
                 if (switchCaptureMayEscape(tree, cache, t, decl + 1)) return false;
@@ -274,30 +275,36 @@ fn captureMayEscape(
         if (t > 0 and tags[t - 1] == .period) continue;
         if (!namesBinding(tree, cache, t, capture)) continue;
 
-        // Only grouping parentheses belong to the base. In f((p)).field,
-        // the outer parentheses pass the pointer to f.
-        var root = t;
-        var end = t;
-        grouping: while (root > 0 and end < last and tags[root - 1] == .l_paren and tags[end + 1] == .r_paren) {
-            for (tree.nodes.items(.tag), tree.nodes.items(.main_token), 0..) |tag, main, i| {
-                if (tag != .grouped_expression or main != root - 1) continue;
-                const group: Ast.Node.Index = @fromBackingInt(@intCast(i));
-                if (tree.nodeData(group).node_and_token[1] != end + 1) continue;
-                root -= 1;
-                end += 1;
-                continue :grouping;
-            }
-            break;
-        }
+        const receiver = groupedIdentifierSpan(tree, t, last);
 
         // Using the pointer itself can expose the union storage. A field or
         // dereference reads through it unless a subsequent call borrows it.
-        const next = tags[end + 1];
+        const next = tags[receiver.last + 1];
         if (next != .period and next != .period_asterisk) return true;
-        const start = end + 1 + @as(Ast.TokenIndex, @intFromBool(next == .period_asterisk));
-        if (chainMayBorrowReceiver(tree, cache, root, start, last)) return true;
+        const start = receiver.last + 1 + @as(Ast.TokenIndex, @intFromBool(next == .period_asterisk));
+        if (chainMayBorrowReceiver(tree, cache, receiver.first, start, last)) return true;
     }
     return false;
+}
+
+fn groupedIdentifierSpan(tree: *const Ast, identifier: Ast.TokenIndex, last: Ast.TokenIndex) struct { first: Ast.TokenIndex, last: Ast.TokenIndex } {
+    const tags = tree.tokens.items(.tag);
+    var first = identifier;
+    var end = identifier;
+    // Only grouping parentheses belong to the base. In f((p)).field,
+    // the outer parentheses pass p to f.
+    grouping: while (first > 0 and end < last and tags[first - 1] == .l_paren and tags[end + 1] == .r_paren) {
+        for (tree.nodes.items(.tag), tree.nodes.items(.main_token), 0..) |tag, main, i| {
+            if (tag != .grouped_expression or main != first - 1) continue;
+            const group: Ast.Node.Index = @fromBackingInt(@intCast(i));
+            if (tree.nodeData(group).node_and_token[1] != end + 1) continue;
+            first -= 1;
+            end += 1;
+            continue :grouping;
+        }
+        break;
+    }
+    return .{ .first = first, .last = end };
 }
 
 fn namesBinding(
