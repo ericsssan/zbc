@@ -67,8 +67,13 @@ resolve.value = .{ .err = msg };
   skips it.  Only assignments to pre-existing paths (`self.field = …`,
   `ptr.* = …`) are checked.
 
-- **Frame-local `var`s**: `x = .{ .tag = try f() };` where `x` is a
-  `var` declared in the same fn is skipped when no `defer` / `errdefer`
-  mentions `x` and its address is never taken (`&x`, or a method call
-  `x.m(...)`, whose `*Self` receiver takes it implicitly).  When the `try` propagates, `x`
-  dies with the frame and nothing reads the half-written union.
+- **Frame-local `var`s**. The rule follows the declaration visible at the
+  assignment. A same-name local in a completed inner block has its own storage.
+  A resolved function-pointer field call or a resolved by-value receiver
+  method reads the local without implicitly borrowing it. The rule treats
+  pointer receivers and unresolved dotted calls as possible escapes. Explicit
+  address-taking, including `&x` and `&(x.payload.field)`, also counts even
+  when the address is passed to a function-pointer field callback. A
+  `defer` or `errdefer` that mentions the local can observe it during exit.
+  If neither an escape nor a deferred observation is possible, the rule
+  skips the assignment because the half-written value dies with the local.

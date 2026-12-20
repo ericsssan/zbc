@@ -163,7 +163,10 @@ fn frameLocalUnobservedOnExit(
                 depth -= 1;
             },
             .ampersand => {
-                if (tags[t + 1] == .identifier and std.mem.eql(u8, tree.tokenSlice(t + 1), name))
+                // Grouping does not change which local owns the borrowed storage.
+                var root = t + 1;
+                while (root < last and tags[root] == .l_paren) : (root += 1) {}
+                if (tags[root] == .identifier and std.mem.eql(u8, tree.tokenSlice(root), name))
                     return false;
             },
             .identifier => {

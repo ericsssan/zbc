@@ -56,3 +56,15 @@ pub fn explicitAddress(register: *const fn (*const State) void, compute: *const 
     state = .{ .result = try compute() }; // zbc-expect: tagged-union-payload-early-exit
     return state.result;
 }
+
+const BorrowingState = union(enum) {
+    ready: struct { callback: *const fn (*const u32) void, n: u32 },
+    result: u32,
+};
+
+pub fn groupedAddress(register: *const fn (*const u32) void, compute: *const fn () anyerror!u32) !u32 {
+    var state: BorrowingState = .{ .ready = .{ .callback = register, .n = 1 } };
+    state.ready.callback(&(state.ready.n));
+    state = .{ .result = try compute() }; // zbc-expect: tagged-union-payload-early-exit
+    return state.result;
+}
