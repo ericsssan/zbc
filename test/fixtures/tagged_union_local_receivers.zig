@@ -1,4 +1,4 @@
-// Receiver reads and address escapes for ericsssan/zbc#65, item 1.
+// Receiver reads and address escapes for ericsssan/zbc#65, items 1 and 4.
 const Payload = struct {
     callback: *const fn () u32 = value,
     n: u32 = 1,
@@ -72,6 +72,20 @@ pub fn groupedAddress(register: *const fn (*const u32) void, compute: *const fn 
 pub fn groupedMask(mask: u32, compute: *const fn () anyerror!u32) !u32 {
     var state: State = .{ .ready = .{} };
     const before = mask & (state.ready.n);
+    state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
+    return before + state.result;
+}
+
+pub fn groupedPointerReceiver(out: **const u32, compute: *const fn () anyerror!u32) !u32 {
+    var state: State = .{ .ready = .{} };
+    out.* = (state).ready.borrow();
+    state = .{ .result = try compute() }; // zbc-expect: tagged-union-payload-early-exit
+    return state.result;
+}
+
+pub fn groupedValueReceiver(compute: *const fn () anyerror!u32) !u32 {
+    var state: State = .{ .ready = .{} };
+    const before = (state).ready.len();
     state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
     return before + state.result;
 }
