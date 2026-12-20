@@ -73,7 +73,10 @@ resolve.value = .{ .err = msg };
   method reads the local without implicitly borrowing it. The rule treats
   pointer receivers and unresolved dotted calls as possible escapes. Explicit
   address-taking, including `&x` and `&(x.payload.field)`, also counts even
-  when the address is passed to a function-pointer field callback. A
+  when the address is passed to a function-pointer field callback. A switch
+  arm's `|*payload|` capture can also expose the local's storage when the arm
+  passes or stores the pointer or calls a method with a pointer receiver.
+  Reading a payload field through the capture preserves the suppression. A
   `defer` or `errdefer` that mentions the local can observe it during exit.
   If neither an escape nor a deferred observation is possible, the rule
   skips the assignment because the half-written value dies with the local.

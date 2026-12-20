@@ -2,17 +2,17 @@
   "corpus": [
     "test/fixtures"
   ],
-  "files": 40,
+  "files": 41,
   "labels": {
-    "expect": 67,
-    "expect_not": 102
+    "expect": 69,
+    "expect_not": 103
   },
   "overall": {
-    "tp": 65,
+    "tp": 67,
     "fp": 0,
     "fn": 2,
     "precision": 1.0,
-    "recall": 0.9701
+    "recall": 0.971
   },
   "rules": {
     "aliased-heap-dupe": {
@@ -240,7 +240,7 @@
       "recall": 1.0
     },
     "tagged-union-payload-early-exit": {
-      "tp": 4,
+      "tp": 6,
       "fp": 0,
       "fn": 0,
       "precision": 1.0,
@@ -338,6 +338,8 @@
       "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:56",
       "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:68",
       "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_payload_early_exit.zig:35",
+      "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_switch_pointer_capture.zig:22",
+      "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_switch_pointer_capture.zig:42",
       "tagged-union-retag-with-old-payload-read\ttest/fixtures/tagged_union_retag_with_old_payload_read.zig:20",
       "union-deinit-without-inert-reset\ttest/fixtures/union_deinit_without_inert_reset.zig:24",
       "unreleased-factory-handle\ttest/fixtures/unreleased_factory_handle.zig:18",
@@ -416,6 +418,8 @@
     "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:68": "631db2473d1a",
     "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_payload_early_exit.zig:35": "78e2d8b351f2",
     "tagged-union-retag-with-old-payload-read\ttest/fixtures/tagged_union_retag_with_old_payload_read.zig:20": "819e1866394c",
+    "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_switch_pointer_capture.zig:22": "c2c54e075e89",
+    "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_switch_pointer_capture.zig:42": "c2c54e075e89",
     "union-deinit-without-inert-reset\ttest/fixtures/union_deinit_without_inert_reset.zig:24": "cd963bb47b97",
     "unreleased-factory-handle\ttest/fixtures/unreleased_factory_handle.zig:18": "a59b7761a2e2",
     "unreleased-refs-on-error\ttest/fixtures/unreleased_refs_on_error.zig:37": "6402d19107c7"
