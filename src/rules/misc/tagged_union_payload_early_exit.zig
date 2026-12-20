@@ -166,8 +166,12 @@ fn frameLocalUnobservedOnExit(
                 // Grouping does not change which local owns the borrowed storage.
                 var root = t + 1;
                 while (root < last and tags[root] == .l_paren) : (root += 1) {}
-                if (tags[root] == .identifier and std.mem.eql(u8, tree.tokenSlice(root), name))
-                    return false;
+                if (tags[root] != .identifier or !std.mem.eql(u8, tree.tokenSlice(root), name)) continue;
+
+                // A binary mask can have the same tokens on its right-hand side.
+                for (tree.nodes.items(.tag), tree.nodes.items(.main_token)) |tag, main| {
+                    if (tag == .address_of and main == t) return false;
+                }
             },
             .identifier => {
                 // A period before the name makes it a field in another chain (#83).

@@ -68,3 +68,10 @@ pub fn groupedAddress(register: *const fn (*const u32) void, compute: *const fn 
     state = .{ .result = try compute() }; // zbc-expect: tagged-union-payload-early-exit
     return state.result;
 }
+
+pub fn groupedMask(mask: u32, compute: *const fn () anyerror!u32) !u32 {
+    var state: State = .{ .ready = .{} };
+    const before = mask & (state.ready.n);
+    state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
+    return before + state.result;
+}
