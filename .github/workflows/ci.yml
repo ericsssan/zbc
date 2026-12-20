@@ -39,3 +39,23 @@ jobs:
       - name: Finding-regression check (tools/metrics/regress.py)
         if: ${{ !cancelled() && steps.metrics-build.outcome == 'success' }}
         run: python3 tools/metrics/regress.py
+
+  zig-master:
+    name: Zig master (advisory)
+    runs-on: ubuntu-latest
+    # Upstream changes can break the canary independently of the supported gate.
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: master
+          cache-key: zig-master
+      - run: zig version
+      - run: zig build test --summary all
+      - run: zig build test -Doptimize=ReleaseFast --summary all
+      - run: zig build -Doptimize=ReleaseFast
+      - name: Summarize canary failure
+        if: ${{ failure() }}
+        run: echo 'Zig master canary failed. See the failed step above for details.' >> "$GITHUB_STEP_SUMMARY"
