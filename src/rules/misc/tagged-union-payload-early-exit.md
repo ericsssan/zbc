@@ -71,7 +71,11 @@ resolve.value = .{ .err = msg };
   assignment. A same-name local in a completed inner block has its own storage.
   A resolved function-pointer field call or a resolved by-value receiver
   method reads the local without implicitly borrowing it. The rule treats
-  pointer receivers and unresolved dotted calls as possible escapes. Explicit
+  pointer receivers and unresolved dotted calls as possible escapes. It follows
+  `x.payload[i].method()` when the indexed operand resolves to an array value,
+  as with an inline array payload. Resolved by-value methods on array elements
+  still count as reads. Indexing a slice or pointer accesses its backing storage,
+  so the rule stops the receiver chain there. Explicit
   address-taking, including `&x` and `&(x.payload.field)`, also counts even
   when the address is passed to a function-pointer field callback. For
   `switch (x)` with a bare local identifier `x` as its operand, an arm's
