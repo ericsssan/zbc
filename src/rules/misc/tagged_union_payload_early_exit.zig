@@ -222,12 +222,33 @@ fn chainMayBorrowReceiver(
     last: Ast.TokenIndex,
 ) bool {
     const tags = tree.tokens.items(.tag);
-    var dot = start;
-    while (dot + 2 <= last and tags[dot] == .period and tags[dot + 1] == .identifier) : (dot += 2) {
-        if (tags[dot + 2] == .l_paren and !callDoesNotBorrowReceiver(tree, cache, root, dot))
-            return true;
+    var t = start;
+    while (t + 2 <= last) {
+        switch (tags[t]) {
+            .period => {
+                if (tags[t + 1] != .identifier) break;
+                if (tags[t + 2] == .l_paren and !callDoesNotBorrowReceiver(tree, cache, root, t))
+                    return true;
+                t += 2;
+            },
+            .l_bracket => {
+                const end = indexedReceiverEnd(tree, root, t) orelse break;
+                t = end + 1;
+            },
+            else => break,
+        }
     }
     return false;
+}
+
+fn indexedReceiverEnd(tree: *const Ast, root: Ast.TokenIndex, bracket: Ast.TokenIndex) ?Ast.TokenIndex {
+    // An array access keeps the receiver chain rooted at the same expression.
+    for (tree.nodes.items(.tag), tree.nodes.items(.main_token), 0..) |tag, main, i| {
+        if (tag != .array_access or main != bracket) continue;
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        if (tree.firstToken(node) == root) return tree.lastToken(node);
+    }
+    return null;
 }
 
 fn switchCaptureMayEscape(
