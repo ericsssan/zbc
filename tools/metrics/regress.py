@@ -10,11 +10,9 @@ its delta:
     removed findings -> a lost fire (a fixed false positive, OR a recall
                         regression — inspect)
 
-Scope: this is REGRESSION detection on a stable corpus, not labeled
-precision/recall. The default corpus is `test/fixtures/` (designed
-fire-cases). True precision/recall needs a *labeled* corpus of real code
-(the bun/ghostty PRs the fixtures are mined from) — a follow-up; see
-the README.
+This tool tracks finding changes on a stable corpus. The default corpus
+is `test/fixtures/`. For labeled precision and recall on fixtures and
+the pinned external corpus, use accuracy.py. See tools/metrics/README.md.
 
 Usage:
     regress.py [--corpus DIR] [--zbc PATH] [--baseline FILE] [--timeout SECS]

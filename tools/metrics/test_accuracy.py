@@ -207,6 +207,31 @@ class ExternalCache(unittest.TestCase):
         with self.assertRaisesRegex(acc.HarnessError, "not in cache"):
             acc.load_external(self.manifest, self.cache, RULES, offline=True)
 
+    def test_truncated_download_names_file_in_error_json(self):
+        from http.client import IncompleteRead
+        from unittest import mock
+
+        self.write(self.entry)
+        report_path = os.path.join(self.cache, "report.json")
+        argv = ["accuracy.py", "--external", self.manifest, "--cache", self.cache,
+                "--zbc", sys.executable, "--zig", sys.executable,
+                "--fetch-only", "--json", report_path]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(acc, "known_rule_ids", return_value=RULES), \
+                mock.patch.object(acc.urllib.request, "urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.side_effect = IncompleteRead(b"pub", 12)
+            with self.assertRaises(SystemExit) as raised:
+                acc.main()
+        self.assertEqual(raised.exception.code, 2)
+        with open(report_path) as f:
+            data = json.load(f)
+        self.assertEqual((data["status"], data["phase"]), ("error", "fetch"))
+        [error] = data["errors"]
+        self.assertEqual(error["file"], "o/r@aaaaaaaaaaaa/src/x.zig")
+        self.assertIn("IncompleteRead", error["message"])
+        self.assertFalse(os.path.exists(
+            os.path.join(self.cache, "o/r", "a" * 40, "src/x.zig")))
+
 
 class Compare(unittest.TestCase):
     base = report(x=({("rule-a", 1), ("rule-a", 2), ("rule-a", 3)}, set(),

@@ -23,8 +23,9 @@ are reported but do not fail the run.
 
 The external corpus (--external) is a manifest of real-world files at
 pinned upstream revisions, labeled in the manifest rather than inline,
-and fetched into a cache outside the repo.  Its files are open-world:
-only labeled lines are scored.  See tools/metrics/README.md.
+and fetched into a cache outside the repo. In open-world files only
+labeled findings are scored. In closed-world files all findings are
+scored. See tools/metrics/README.md.
 
 Usage:
     accuracy.py [PATH ...]            # default PATH: test/fixtures
@@ -49,6 +50,7 @@ import subprocess
 import sys
 import urllib.request
 from collections import defaultdict
+from http.client import IncompleteRead
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -246,7 +248,7 @@ def fetch(entry, cache, offline):
         try:
             with urllib.request.urlopen(url, timeout=60) as r:
                 data = r.read()
-        except OSError as e:
+        except (IncompleteRead, OSError) as e:
             raise HarnessError(f"fetching {url}: {e}")
         got = hashlib.sha256(data).hexdigest()
         if got != want:
@@ -357,7 +359,7 @@ def score(per_file, texts=None):
 
     In a closed-world file (the default) every finding without a matching
     `expect` label is a false positive.  In an open-world file (the
-    external corpus, where only a few lines are labeled) a finding is a
+    external corpus's per-bug entries) a finding is a
     false positive only on an `expect-not` line; findings elsewhere are
     listed as "unlabeled" and left out of precision.
     """
