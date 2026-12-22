@@ -1,5 +1,5 @@
 {
-  "about": "Real-world Zig files at pinned upstream revisions, fetched by `accuracy.py --external` into a cache outside the repo (nothing here is vendored). Each label names the upstream PR that fixed the bug. `expect` = the rule should fire on that line; `expect_not` = it should not (usually the same site after the fix). Unlabeled findings are reported but not scored.",
+  "about": "Real-world Zig files at pinned upstream revisions, fetched by `accuracy.py --external` into a cache outside the repo (nothing here is vendored). Labels describe why a rule should fire (expect) or stay quiet (expect_not). Unlabeled findings are scored as false positives only in closed-world files.",
   "files": [
     {
       "repo": "ghostty-org/ghostty",
@@ -98,6 +98,24 @@
       "ref": "https://github.com/ziglang/zig/pull/25713",
       "expect": [
         {"rule": "borrowed-slice-into-stack-buffer-returned", "line": 224, "note": "SemanticVersion parsed from stack uts.release stored into the returned Target; the rule only checks direct returns today"}
+      ]
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "dba1bf935390ddb0184a4dc72245454de6c06fd2",
+      "path": "lib/std/array_list.zig",
+      "sha256": "40d8876b0d31c6a5f2d964982d99b4e9d77492979b69ec84e4cbb2a9141eb113",
+      "license": "MIT",
+      "closed": true,
+      "expect_not": [
+        {"rule": "index-minus-one-without-zero-guard", "line": 283, "note": "swapRemove requires a valid index and has already read items[i], so the list is nonempty"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 284, "note": "swapRemove clears the old last slot before decrementing length; the valid-index precondition still holds"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 472, "note": "addOneAssumeCapacity increments length after checking capacity, so the new length is positive"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 547, "note": "getLast has a documented nonempty-list precondition; getLastOrNull checks for an empty list"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 961, "note": "swapRemove requires a valid index and has already read items[i], so the list is nonempty"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 962, "note": "swapRemove clears the old last slot before decrementing length; the valid-index precondition still holds"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 1230, "note": "addOneAssumeCapacity increments length after checking capacity, so the new length is positive"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 1350, "note": "getLast has a documented nonempty-list precondition; getLastOrNull checks for an empty list"}
       ]
     }
   ]
