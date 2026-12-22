@@ -207,6 +207,31 @@ class ExternalCache(unittest.TestCase):
         with self.assertRaisesRegex(acc.HarnessError, "not in cache"):
             acc.load_external(self.manifest, self.cache, RULES, offline=True)
 
+    def test_truncated_download_names_file_in_error_json(self):
+        from http.client import IncompleteRead
+        from unittest import mock
+
+        self.write(self.entry)
+        report_path = os.path.join(self.cache, "report.json")
+        argv = ["accuracy.py", "--external", self.manifest, "--cache", self.cache,
+                "--zbc", sys.executable, "--zig", sys.executable,
+                "--fetch-only", "--json", report_path]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(acc, "known_rule_ids", return_value=RULES), \
+                mock.patch.object(acc.urllib.request, "urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.side_effect = IncompleteRead(b"pub", 12)
+            with self.assertRaises(SystemExit) as raised:
+                acc.main()
+        self.assertEqual(raised.exception.code, 2)
+        with open(report_path) as f:
+            data = json.load(f)
+        self.assertEqual((data["status"], data["phase"]), ("error", "fetch"))
+        [error] = data["errors"]
+        self.assertEqual(error["file"], "o/r@aaaaaaaaaaaa/src/x.zig")
+        self.assertIn("IncompleteRead", error["message"])
+        self.assertFalse(os.path.exists(
+            os.path.join(self.cache, "o/r", "a" * 40, "src/x.zig")))
+
 
 class Compare(unittest.TestCase):
     base = report(x=({("rule-a", 1), ("rule-a", 2), ("rule-a", 3)}, set(),
@@ -440,6 +465,43 @@ class HarnessErrors(unittest.TestCase):
                             self.src], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("no baseline at", r.stderr)
+
+    def test_external_errors_report_filenames(self):
+        import subprocess
+        content = b"pub fn main() void {}\n"
+        digest = hashlib.sha256(content).hexdigest()
+        manifest = os.path.join(self.dir, "manifest.json")
+        report = os.path.join(self.dir, "report.json")
+        rev = "a" * 40
+        paths = ["src/a.zig", "src/b.zig"]
+        with open(manifest, "w") as f:
+            json.dump({"files": [{"repo": "o/r", "rev": rev, "path": path,
+                                  "sha256": digest} for path in paths]}, f)
+        zbc = self.fake_zbc('[ "$1" = --list-rules ] && { echo rule-a; exit 0; }; '
+                            'echo rejected >&2; exit 7')
+        cmd = [sys.executable, acc.__file__, "--external", manifest, "--offline",
+               "--cache", self.dir, "--zbc", zbc, "--zig", zbc, "--json", report,
+               "--no-baseline"]
+
+        for phase, options, message in (("fetch", ["--fetch-only"], "not in cache"),
+                                        ("scan", [], "does not parse")):
+            with self.subTest(phase=phase):
+                if phase == "scan":
+                    for path in paths:
+                        cached = os.path.join(self.dir, "o/r", rev, path)
+                        os.makedirs(os.path.dirname(cached), exist_ok=True)
+                        with open(cached, "wb") as f:
+                            f.write(content)
+                r = subprocess.run(cmd + options, capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn(message, r.stderr)
+                with open(report) as f:
+                    data = json.load(f)
+                self.assertEqual(data["status"], "error")
+                self.assertEqual(data["phase"], phase)
+                self.assertEqual([e["file"] for e in data["errors"]],
+                                 [f"o/r@{rev[:12]}/{path}" for path in paths])
+                self.assertTrue(all(message in e["message"] for e in data["errors"]))
 
     def setUp(self):
         self.dir = tempfile.mkdtemp()

@@ -66,23 +66,33 @@ reduces a real bun, ghostty, TigerBeetle or Zig bug to its shape (see
 labeled `zbc-expect` and controls labeled `zbc-expect-not`. Pass other
 paths to score a different set: `accuracy.py test/fixtures path/to/more`.
 
-**External (opt-in, not in CI):** `external_corpus.json` lists real files
-from upstream projects at pinned revisions: the commit before a bug was
-fixed (`expect`) and, for some, the commit that fixed it (`expect_not`
-on the same site). Nothing is vendored. `--external` downloads each file
+**External corpus.** `external_corpus.json` lists real files
+from upstream projects at pinned revisions. It includes pre-fix bug
+sites (`expect`), fixed sites as controls (`expect_not`), and whole-file
+triage. `--external` downloads each file
 from `raw.githubusercontent.com` into a cache outside the repo
 (`$ZBC_CORPUS_CACHE`, else `$XDG_CACHE_HOME/zbc-corpus`, else
 `~/.cache/zbc-corpus`). It checks the
-pinned sha256 on every run, so a moved revision or a corrupted file is
-caught. A download that fails the check is never written to the cache. Each entry records the upstream licence (MIT or Apache-2.0). The
-files are only read, never redistributed.
+pinned SHA-256 on every run and only caches verified downloads.
+Each entry records the upstream licence (MIT or Apache-2.0). The harness
+reads the files in place in the cache.
 
 External files are **open-world** by default: only labeled lines are
 scored. Other findings are listed as `unlabeled` and left out of
 precision, because nobody has triaged them yet. An entry with
 `"closed": true` says every finding in the file has been triaged, so
-it's scored like an in-repo file. Growing this corpus and running it
-nightly is tracked in #43.
+it's scored like an in-repo file. For example, the pinned Zig standard
+library's `array_list.zig` records the reason for each label.
+
+The **External accuracy (advisory)** workflow runs nightly at 02:23 UTC
+and can be dispatched from Actions. It checks the corpus hashes even on
+a cache hit, reports precision and recall without enforcing a baseline,
+and uploads `external-accuracy.json`. A completed report has
+`"status": "complete"`. A failed run uploads `"status": "error"` with a
+`phase` of `setup`, `fetch`, or `scan`. When the harness reports an error,
+the JSON includes its message and, for per-file failures, the corpus
+filename. The failed step log also shows the error. The workflow runs
+independently of pull request checks.
 
 ```
 tools/metrics/accuracy.py --external                 # fetch if needed, score
@@ -274,8 +284,12 @@ The FPs are `missing-errdefer-between-tries` on a `file` closed before
 the later `try`, and `tagged-union-payload-early-exit` on a local that
 dies with the frame. Both lists are tracked in #41.
 
-`accuracy_baseline_external.json` (external corpus, opt-in): 4 TP, 0 FP,
-2 FN (precision 100%, recall 66.7%) over 9 pinned files.
+In the first external precision sample at `b72e5dd`, 4 of 12 scored
+findings were correct (33.3% precision) and 4 of 6 known bugs were found
+(66.7% recall). All eight false positives came from the
+`index-minus-one-without-zero-guard` rule in the single closed-world
+file, `array_list.zig`. The ten-file sample is too small to estimate
+overall precision.
 
 ## regress.py
 
