@@ -19,7 +19,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.0
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/zbc-corpus
           key: zbc-corpus-v1-${{ hashFiles('tools/metrics/external_corpus.json') }}
@@ -30,7 +30,9 @@ jobs:
       - name: Fetch and verify pinned corpus
         id: fetch
         timeout-minutes: 4
-        run: python3 tools/metrics/accuracy.py --external --cache "$RUNNER_TEMP/zbc-corpus" --fetch-only
+        run: |
+          python3 tools/metrics/accuracy.py --external --cache "$RUNNER_TEMP/zbc-corpus" \
+            --fetch-only --json "$RUNNER_TEMP/external-accuracy.json"
       - name: Scan corpus and report accuracy
         id: scan
         timeout-minutes: 5
@@ -62,7 +64,12 @@ jobs:
                   phase = "fetch"
               elif os.environ["SCAN_OUTCOME"] == "failure":
                   phase = "scan"
-              report = {"status": "error", "phase": phase}
+              try:
+                  report = json.loads(path.read_text())
+              except (OSError, ValueError):
+                  report = {}
+              report["status"] = "error"
+              phase = report.setdefault("phase", phase)
               summary = f'Accuracy unavailable. The **{phase}** phase failed. See the failed step log.'
 
           path.write_text(json.dumps(report, indent=2) + "\n")
@@ -71,7 +78,7 @@ jobs:
           PY
       - name: Upload accuracy JSON
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: external-accuracy
           path: ${{ runner.temp }}/external-accuracy.json

@@ -71,6 +71,13 @@ class HarnessError(Exception):
     pass
 
 
+class CorpusErrors(HarnessError):
+    def __init__(self, errors):
+        self.errors = [{"file": name, "message": message}
+                       for name, message in sorted(errors)]
+        super().__init__("\n".join(error["message"] for error in self.errors))
+
+
 # ── labels ────────────────────────────────────────────────────────────
 
 def parse_labels(path, text, known_rules):
@@ -268,13 +275,9 @@ def load_external(manifest, cache, known, offline):
         name = f"{e.get('repo')}@{str(e.get('rev'))[:12]}/{e.get('path')}"
         try:
             local = fetch(e, cache, offline)
-        except (HarnessError, KeyError) as err:
-            errors.append(str(err))
-            continue
-        try:
             n_lines = read_text(local, name).count("\n") + 1
-        except HarnessError as err:
-            errors.append(str(err))
+        except (HarnessError, KeyError, OSError) as err:
+            errors.append((name, str(err)))
             continue
         sets = {}
         for kind in ("expect", "expect_not"):
@@ -282,18 +285,18 @@ def load_external(manifest, cache, known, offline):
             for lab in e.get(kind, []):
                 r, ln = lab.get("rule"), lab.get("line")
                 if r not in known:
-                    errors.append(f"{name}: unknown rule id `{r}`")
+                    errors.append((name, f"{name}: unknown rule id `{r}`"))
                 elif not isinstance(ln, int) or not 1 <= ln <= n_lines:
-                    errors.append(f"{name}: line {ln} is outside the file")
+                    errors.append((name, f"{name}: line {ln} is outside the file"))
                 else:
                     sets[kind].add((r, ln))
         for r, ln in sorted(sets["expect"] & sets["expect_not"]):
-            errors.append(f"{name}:{ln}: `{r}` is labeled both expect and expect-not")
+            errors.append((name, f"{name}:{ln}: `{r}` is labeled both expect and expect-not"))
         entries.append({"name": name, "path": local, "expect": sets["expect"],
                         "expect_not": sets["expect_not"],
                         "closed": e.get("closed") is True})
     if errors:
-        raise HarnessError("\n".join(errors))
+        raise CorpusErrors(errors)
     return entries
 
 
@@ -683,9 +686,11 @@ def main():
     if not args.zig:
         die("no `zig` on PATH for the parse check (pass --zig)")
 
+    phase = "setup"
     try:
         known = known_rule_ids(args.zbc)
         if args.external:
+            phase = "fetch"
             entries = load_external(args.external, args.cache, known, args.offline)
             if args.fetch_only:
                 print(f"{len(entries)} files fetched and verified in {args.cache}")
@@ -693,27 +698,37 @@ def main():
         else:
             entries = load_in_repo(corpus, known)
 
+        phase = "scan"
+
         def analyze(e):
             check_parses(args.zig, e["path"], e["name"])
-            return run_zbc(args.zbc, e["path"], args.timeout, e["name"])
+            findings = run_zbc(args.zbc, e["path"], args.timeout, e["name"])
+            return findings, read_text(e["path"], e["name"])
 
-        found, errors = {}, []
+        found, texts, errors = {}, {}, []
         with concurrent.futures.ThreadPoolExecutor(max(1, args.jobs)) as ex:
             futs = {ex.submit(analyze, e): e["name"] for e in entries}
             for fut in concurrent.futures.as_completed(futs):
+                name = futs[fut]
                 try:
-                    found[futs[fut]] = fut.result()
-                except HarnessError as e:
-                    errors.append(str(e))
+                    found[name], texts[name] = fut.result()
+                except (HarnessError, subprocess.TimeoutExpired, OSError,
+                        ValueError, KeyError, IndexError, TypeError) as e:
+                    errors.append((name, str(e)))
         if errors:
-            raise HarnessError("\n".join(sorted(errors)))
-    except (HarnessError, subprocess.TimeoutExpired, OSError) as e:
+            raise CorpusErrors(errors)
+    except (HarnessError, subprocess.TimeoutExpired, OSError, ValueError, KeyError) as e:
         print(f"accuracy: harness error — no numbers reported:\n{e}", file=sys.stderr)
+        if args.external and args.json:
+            errors = e.errors if isinstance(e, CorpusErrors) else [{"message": str(e)}]
+            with open(args.json, "w") as fh:
+                json.dump({"status": "error", "phase": phase, "errors": errors}, fh, indent=2)
+                fh.write("\n")
         sys.exit(2)
 
     report = score({e["name"]: (e["expect"], e["expect_not"], found[e["name"]],
                                 e["closed"]) for e in entries},
-                   {e["name"]: read_text(e["path"], e["name"]) for e in entries})
+                   {e["name"]: texts[e["name"]] for e in entries})
 
     if args.json:
         with open(args.json, "w") as fh:

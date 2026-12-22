@@ -441,6 +441,43 @@ class HarnessErrors(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("no baseline at", r.stderr)
 
+    def test_external_errors_report_filenames(self):
+        import subprocess
+        content = b"pub fn main() void {}\n"
+        digest = hashlib.sha256(content).hexdigest()
+        manifest = os.path.join(self.dir, "manifest.json")
+        report = os.path.join(self.dir, "report.json")
+        rev = "a" * 40
+        paths = ["src/a.zig", "src/b.zig"]
+        with open(manifest, "w") as f:
+            json.dump({"files": [{"repo": "o/r", "rev": rev, "path": path,
+                                  "sha256": digest} for path in paths]}, f)
+        zbc = self.fake_zbc('[ "$1" = --list-rules ] && { echo rule-a; exit 0; }; '
+                            'echo rejected >&2; exit 7')
+        cmd = [sys.executable, acc.__file__, "--external", manifest, "--offline",
+               "--cache", self.dir, "--zbc", zbc, "--zig", zbc, "--json", report,
+               "--no-baseline"]
+
+        for phase, options, message in (("fetch", ["--fetch-only"], "not in cache"),
+                                        ("scan", [], "does not parse")):
+            with self.subTest(phase=phase):
+                if phase == "scan":
+                    for path in paths:
+                        cached = os.path.join(self.dir, "o/r", rev, path)
+                        os.makedirs(os.path.dirname(cached), exist_ok=True)
+                        with open(cached, "wb") as f:
+                            f.write(content)
+                r = subprocess.run(cmd + options, capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn(message, r.stderr)
+                with open(report) as f:
+                    data = json.load(f)
+                self.assertEqual(data["status"], "error")
+                self.assertEqual(data["phase"], phase)
+                self.assertEqual([e["file"] for e in data["errors"]],
+                                 [f"o/r@{rev[:12]}/{path}" for path in paths])
+                self.assertTrue(all(message in e["message"] for e in data["errors"]))
+
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.src = os.path.join(self.dir, "x.zig")
