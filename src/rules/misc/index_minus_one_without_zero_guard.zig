@@ -4269,3 +4269,34 @@ test "index-minus-one-without-zero-guard: adjacent slice length increment" {
         \\}
     );
 }
+
+test "index-minus-one-without-zero-guard: adjacent increment must prove the indexed length" {
+    try testing.expectFires(check, R,
+        \\const Buffer = struct { bytes: []u8 };
+        \\fn last(b: *Buffer) u8 {
+        \\    b.bytes.len += 0;
+        \\    return b.bytes[b.bytes.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\const Buffer = struct { bytes: []u8 };
+        \\fn last(b: *Buffer) u8 {
+        \\    b.bytes.ptr += 1;
+        \\    return b.bytes[b.bytes.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\const Buffer = struct { bytes: []u8 };
+        \\fn last(b: *Buffer, other: *Buffer) u8 {
+        \\    b.bytes.len += 1;
+        \\    return b.bytes[other.bytes.len - 1];
+        \\}
+    );
+    try testing.expectNoFire(check,
+        \\const Buffer = struct { bytes: []u8 };
+        \\fn last(b: *Buffer) u8 {
+        \\    b.bytes.len += 1;
+        \\    return b.bytes[b.bytes.len - 1];
+        \\}
+    );
+}

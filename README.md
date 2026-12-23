@@ -17,11 +17,10 @@ Known limits, all tracked in the open:
 
 - Rules miss bugs. On zbc's own labeled fixtures, recall is 96.8%
   (61 of 63) and precision 100% (no false positives); these are the
-  cases the rules were written for. In the first ten-file sample of real
-  code, 4 of 12 scored findings were correct and zbc found 4 of 6 known
-  bugs. All eight false positives came from one rule
-  (`index-minus-one-without-zero-guard`) in one file (`array_list.zig`).
-  The sample is too small to infer overall precision. The two fixture
+  cases the rules were written for. On the pinned ten-file external
+  sample, 4 of 10 scored findings were correct (40.0% precision), and zbc
+  found 4 of 6 labeled bugs (66.7% recall). The sample is too small to
+  infer overall precision. The two fixture
   misses are the original
   [bun#29422](https://github.com/oven-sh/bun/pull/29422) Decompressor
   and Body shapes for `partial-union-write`: the half-written union is

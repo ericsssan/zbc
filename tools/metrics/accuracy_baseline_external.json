@@ -9,9 +9,9 @@
   },
   "overall": {
     "tp": 4,
-    "fp": 8,
+    "fp": 6,
     "fn": 2,
-    "precision": 0.3333,
+    "precision": 0.4,
     "recall": 0.6667
   },
   "rules": {
@@ -45,7 +45,7 @@
     },
     "index-minus-one-without-zero-guard": {
       "tp": 0,
-      "fp": 8,
+      "fp": 6,
       "fn": 0,
       "precision": 0.0,
       "recall": null
@@ -79,11 +79,9 @@
     "fp_known": [
       "index-minus-one-without-zero-guard\tziglang/zig@dba1bf935390/lib/std/array_list.zig:283",
       "index-minus-one-without-zero-guard\tziglang/zig@dba1bf935390/lib/std/array_list.zig:284",
-      "index-minus-one-without-zero-guard\tziglang/zig@dba1bf935390/lib/std/array_list.zig:472",
       "index-minus-one-without-zero-guard\tziglang/zig@dba1bf935390/lib/std/array_list.zig:547",
       "index-minus-one-without-zero-guard\tziglang/zig@dba1bf935390/lib/std/array_list.zig:961",
       "index-minus-one-without-zero-guard\tziglang/zig@dba1bf935390/lib/std/array_list.zig:962",
-      "index-minus-one-without-zero-guard\tziglang/zig@dba1bf935390/lib/std/array_list.zig:1230",
       "index-minus-one-without-zero-guard\tziglang/zig@dba1bf935390/lib/std/array_list.zig:1350"
     ],
     "fp_unlabeled": [],

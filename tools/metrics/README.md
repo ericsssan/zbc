@@ -284,12 +284,14 @@ The FPs are `missing-errdefer-between-tries` on a `file` closed before
 the later `try`, and `tagged-union-payload-early-exit` on a local that
 dies with the frame. Both lists are tracked in #41.
 
-In the first external precision sample at `b72e5dd`, 4 of 12 scored
-findings were correct (33.3% precision) and 4 of 6 known bugs were found
-(66.7% recall). All eight false positives came from the
-`index-minus-one-without-zero-guard` rule in the single closed-world
-file, `array_list.zig`. The ten-file sample is too small to estimate
-overall precision.
+`accuracy_baseline_external.json` (pinned ten-file external sample):
+
+| Run | TP | FP | FN | precision | recall |
+|---|---:|---:|---:|---:|---:|
+| Current baseline | 4 | 6 | 2 | 40.0% | 66.7% |
+| First sample (`b72e5dd`) | 4 | 8 | 2 | 33.3% | 66.7% |
+
+The ten-file sample is too small to estimate overall precision.
 
 ## regress.py
 
