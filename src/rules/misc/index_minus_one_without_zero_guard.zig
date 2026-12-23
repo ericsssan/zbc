@@ -232,6 +232,8 @@ pub fn check(
     // Empty when the engine is absent.
     var ident_nodes: std.AutoHashMapUnmanaged(Ast.TokenIndex, Ast.Node.Index) = .empty;
     defer ident_nodes.deinit(gpa);
+    var after_length_increment: std.AutoHashMapUnmanaged(Ast.TokenIndex, void) = .empty;
+    defer after_length_increment.deinit(gpa);
     {
         var ni: u32 = 0;
         while (ni < tree.nodes.len) : (ni += 1) {
@@ -239,14 +241,56 @@ pub fn check(
             if (tree.nodeTag(node) == .identifier) {
                 try ident_nodes.put(gpa, tree.nodeMainToken(node), node);
             }
+            var block_buf: [2]Ast.Node.Index = undefined;
+            const stmts = tree.blockStatements(&block_buf, node) orelse continue;
+            if (stmts.len < 2) continue;
+            for (stmts[0 .. stmts.len - 1], stmts[1..]) |previous, next| {
+                if (lastElementAfterLengthIncrement(tree, previous, next)) |bracket| {
+                    try after_length_increment.put(gpa, bracket, {});
+                }
+            }
         }
     }
 
     var proto_buf: [1]Ast.Node.Index = undefined;
     var fns = tokens.iterFnDecls(tree);
     while (fns.next(&proto_buf)) |fn_entry| {
-        try checkBody(gpa, tree, fn_entry.body, problems, &ctx, cache, &ident_nodes);
+        try checkBody(gpa, tree, fn_entry.body, problems, &ctx, cache, &ident_nodes, &after_length_increment);
     }
+}
+
+/// A direct return of the last element (or its address) immediately after
+/// `receiver.field.len += 1` observes the incremented slice length. The
+/// matching subscript makes `.len` a slice length, and plain addition can
+/// only reach the next statement without overflowing. Adjacent statements
+/// in one block exclude conditional increments and intervening mutations.
+fn lastElementAfterLengthIncrement(
+    tree: *const Ast,
+    previous: Ast.Node.Index,
+    next: Ast.Node.Index,
+) ?Ast.TokenIndex {
+    if (tree.nodeTag(previous) != .assign_add or tree.nodeTag(next) != .@"return") return null;
+    const lhs, const addend = tree.nodeData(previous).node_and_node;
+    if (tree.nodeTag(addend) != .number_literal or !std.mem.eql(u8, tree.getNodeSource(addend), "1")) return null;
+
+    const operand = tree.nodeData(next).opt_node.unwrap() orelse return null;
+    const access = if (tree.nodeTag(operand) == .address_of) tree.nodeData(operand).node else operand;
+    if (tree.nodeTag(access) != .array_access) return null;
+    const slice, const index = tree.nodeData(access).node_and_node;
+    if (tree.nodeTag(slice) != .field_access or tree.nodeTag(index) != .sub) return null;
+    const root, _ = tree.nodeData(slice).node_and_token;
+    if (tree.nodeTag(root) != .identifier) return null;
+
+    const length, const subtrahend = tree.nodeData(index).node_and_node;
+    if (tree.nodeTag(subtrahend) != .number_literal or !std.mem.eql(u8, tree.getNodeSource(subtrahend), "1")) return null;
+    const slice_source = tree.getNodeSource(slice);
+    for ([_]Ast.Node.Index{ lhs, length }) |field| {
+        if (tree.nodeTag(field) != .field_access) return null;
+        const base, const name = tree.nodeData(field).node_and_token;
+        if (!std.mem.eql(u8, tree.tokenSlice(name), "len") or
+            !std.mem.eql(u8, tree.getNodeSource(base), slice_source)) return null;
+    }
+    return tree.nodeMainToken(access);
 }
 
 fn checkBody(
@@ -257,6 +301,7 @@ fn checkBody(
     ctx: *const FileCtx,
     cache: *file_cache_mod.FileCache,
     ident_nodes: *const std.AutoHashMapUnmanaged(Ast.TokenIndex, Ast.Node.Index),
+    after_length_increment: *const std.AutoHashMapUnmanaged(Ast.TokenIndex, void),
 ) !void {
     const tags = tree.tokens.items(.tag);
     const first = tree.firstToken(body);
@@ -382,6 +427,7 @@ fn checkBody(
         {
             const recv_name = tree.tokenSlice(t + 1);
             const field_name = tree.tokenSlice(t + 3);
+            if (after_length_increment.contains(t)) continue;
             if (std.mem.eql(u8, recv_name, "constants")) continue;
             if (hasAndGuard(tags, tree, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasOrGuard(tags, tree, first, last, t, &.{ recv_name, field_name, "len" })) continue;
@@ -4176,5 +4222,81 @@ test "index-minus-one-without-zero-guard: #78 write between guard and use" {
         \\    return buf[n - 1] +% m;
         \\}
         \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: adjacent slice length increment" {
+    try testing.expectNoFire(check,
+        \\const Buffer = struct { bytes: []u8 };
+        \\fn appendSlot(b: *Buffer) *u8 {
+        \\    b.bytes.len += 1;
+        \\    return &b.bytes[b.bytes.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\const Buffer = struct { bytes: []u8 };
+        \\fn last(b: *Buffer) *u8 {
+        \\    return &b.bytes[b.bytes.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\const Buffer = struct { bytes: []u8 };
+        \\fn last(b: *Buffer, grow: bool) *u8 {
+        \\    if (grow) b.bytes.len += 1;
+        \\    return &b.bytes[b.bytes.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\const Buffer = struct { bytes: []u8 };
+        \\fn last(b: *Buffer) *u8 {
+        \\    b.bytes.len +%= 1;
+        \\    return &b.bytes[b.bytes.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\const Buffer = struct { bytes: []u8 };
+        \\fn last(b: *Buffer, other: *Buffer) *u8 {
+        \\    other.bytes.len += 1;
+        \\    return &b.bytes[b.bytes.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\const Buffer = struct { bytes: []u8 };
+        \\fn last(b: *Buffer, replacement: []u8) *u8 {
+        \\    b.bytes.len += 1;
+        \\    b.bytes = replacement;
+        \\    return &b.bytes[b.bytes.len - 1];
+        \\}
+    );
+}
+
+test "index-minus-one-without-zero-guard: adjacent increment must prove the indexed length" {
+    try testing.expectFires(check, R,
+        \\const Buffer = struct { bytes: []u8 };
+        \\fn last(b: *Buffer) u8 {
+        \\    b.bytes.len += 0;
+        \\    return b.bytes[b.bytes.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\const Buffer = struct { bytes: []u8 };
+        \\fn last(b: *Buffer) u8 {
+        \\    b.bytes.ptr += 1;
+        \\    return b.bytes[b.bytes.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\const Buffer = struct { bytes: []u8 };
+        \\fn last(b: *Buffer, other: *Buffer) u8 {
+        \\    b.bytes.len += 1;
+        \\    return b.bytes[other.bytes.len - 1];
+        \\}
+    );
+    try testing.expectNoFire(check,
+        \\const Buffer = struct { bytes: []u8 };
+        \\fn last(b: *Buffer) u8 {
+        \\    b.bytes.len += 1;
+        \\    return b.bytes[b.bytes.len - 1];
+        \\}
     );
 }
