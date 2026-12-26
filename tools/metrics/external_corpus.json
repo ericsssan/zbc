@@ -117,6 +117,432 @@
         {"rule": "index-minus-one-without-zero-guard", "line": 1230, "note": "addOneAssumeCapacity increments length after checking capacity, so the new length is positive"},
         {"rule": "index-minus-one-without-zero-guard", "line": 1350, "note": "getLast has a documented nonempty-list precondition; getLastOrNull checks for an empty list"}
       ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "b197aace47bf4530f36ce8850a5fc5be92dcbf72",
+      "path": "src/bun.js/api/JSBundler.zig",
+      "sha256": "46718eddb4e18d2d1ddbf542447826f061633d89cde8f6d1991c8d81b794d192",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29422",
+      "expect": [
+        {"rule": "partial-union-write", "line": 1728, "note": "resolve.value's payload expression can return early after the tag may be written"},
+        {"rule": "partial-union-write", "line": 1746, "note": "same shape for load.value"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "50be3c3108d4f74122325436eed6677a8c9acce8",
+      "path": "src/bun.js/api/JSBundler.zig",
+      "sha256": "5a9a673587ebb2fe8aa8467ccd607d14e15cb156b5f3c4d035290321fb175242",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29422",
+      "expect_not": [
+        {"rule": "partial-union-write", "line": 1729, "note": "after the fix: the payload is computed first"},
+        {"rule": "partial-union-write", "line": 1735, "note": "after the fix: the payload is computed first"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "b197aace47bf4530f36ce8850a5fc5be92dcbf72",
+      "path": "src/http/Decompressor.zig",
+      "sha256": "5c9d494ecb4fe7d48995b0cd42dadc59f19d2c20366ce0a44b42d62eaacfa590",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29422",
+      "expect": [
+        {"rule": "partial-union-write", "line": 25, "note": "try inside the union literal assigned to this.*"},
+        {"rule": "partial-union-write", "line": 43, "note": "try inside the union literal assigned to this.*"},
+        {"rule": "partial-union-write", "line": 54, "note": "try inside the union literal assigned to this.*"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "50be3c3108d4f74122325436eed6677a8c9acce8",
+      "path": "src/http/Decompressor.zig",
+      "sha256": "ffc1e65ec7cb76e2351dd74ab0c7ea780650dfc138e522e3b3d1c9e71a8f3401",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29422",
+      "expect_not": [
+        {"rule": "partial-union-write", "line": 38, "note": "after the fix: the reader is built before the assignment"},
+        {"rule": "partial-union-write", "line": 48, "note": "after the fix: the reader is built before the assignment"},
+        {"rule": "partial-union-write", "line": 58, "note": "after the fix: the reader is built before the assignment"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "b197aace47bf4530f36ce8850a5fc5be92dcbf72",
+      "path": "src/bun.js/webcore/Body.zig",
+      "sha256": "10b41a3891fddf34b26f4a227644cd2bae45ac4cbbcfe1ef838565e9b823eb25",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29422",
+      "expect": [
+        {"rule": "partial-union-write", "line": 473, "note": "try nested inside the union literal assigned to this.*"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "50be3c3108d4f74122325436eed6677a8c9acce8",
+      "path": "src/bun.js/webcore/Body.zig",
+      "sha256": "0b2f7ec245ed905c1b6ccf850cd8248015b2cb0b961a1f6758414b85ea0a8559",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29422",
+      "expect_not": [
+        {"rule": "partial-union-write", "line": 474, "note": "after the fix: the stream is obtained before the assignment"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "4d615e8c1ef5eda57d69f0a4576020860b87e200",
+      "path": "src/bun.js/node/path_watcher.zig",
+      "sha256": "c10960eca167ebe6a7365cb3a39798a6365899f7d482178d1096e62d91338577",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29854",
+      "expect": [
+        {"rule": "clobbered-by-struct-reset", "line": 798, "note": "resolved_path is stored, then lost to the whole-struct assignment"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "97f683e26dd434b6e283650fca34edb6b51218b8",
+      "path": "src/bun.js/node/path_watcher.zig",
+      "sha256": "b77301a46ef739178945ade3fa084d8482b2678589ff3132ea151b07619f33e6",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29854",
+      "expect_not": [
+        {"rule": "clobbered-by-struct-reset", "line": 798, "note": "after the fix: resolved_path is set inside the struct literal"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "8f2519f757e744d8ed1f80194104ccfa7809e492",
+      "path": "src/css/small_list.zig",
+      "sha256": "9aa4f674bcafd22e8888b3f7b659d7617c38ecd0f2aa4eac9bd900daa1951ed0",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29452",
+      "expect": [
+        {"rule": "use-undefined", "line": 596, "note": "memcpy arguments are reversed: it reads the just-undefined inline buffer"},
+        {"rule": "realloc-byte-count", "line": 605, "note": "realloc takes an element count, not bytes"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "7e4774c3b83debe6f60be862042d425202dfc01c",
+      "path": "src/css/small_list.zig",
+      "sha256": "be994c0414554a47ab659b6ae2baede80c2565af7f639b6d8ec9463860699d19",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29452",
+      "expect_not": [
+        {"rule": "use-undefined", "line": 602, "note": "after the fix: copies from the heap buffer into the inline one"},
+        {"rule": "realloc-byte-count", "line": 611, "note": "after the fix: element count"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "4d615e8c1ef5eda57d69f0a4576020860b87e200",
+      "path": "src/bun.js/api/filesystem_router.zig",
+      "sha256": "7ab8976dc728810970b8797648a0082fb87ada64e581d5f7ae444b995ac3da9c",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29853",
+      "expect": [
+        {"rule": "asymmetric-field-free", "line": 400, "note": "param_map is never deinited"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "8ca504bd1a39c8f308687b5804588f808250a6fa",
+      "path": "src/bun.js/api/filesystem_router.zig",
+      "sha256": "b47bc9dca0d950d8dc7f4215c7669b1d1b4cf2be39a9062454ca6b613ac4895f",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29853",
+      "expect_not": [
+        {"rule": "asymmetric-field-free", "line": 400, "note": "after the fix: deinit frees param_map"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "c027bf3a3e0b2c175a3c441e52937d86d770f4fd",
+      "path": "src/bun.js/api/html_rewriter.zig",
+      "sha256": "8a5d808236ca43d9a43510fd3480636b2f1c7243a60f196f212e4bf0bd02c23d",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29879",
+      "expect": [
+        {"rule": "destroy-after-deinit-in-loop", "line": 19, "note": "element handlers are deinited but never destroyed"},
+        {"rule": "destroy-after-deinit-in-loop", "line": 25, "note": "same for document handlers"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "a97e86863f4e60599a5ded8f249987d4881e6b53",
+      "path": "src/bun.js/api/html_rewriter.zig",
+      "sha256": "b500afc511f3e04f5c42cf5c4420b8faf9218301d762efadbb74bec8eaea2beb",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29879",
+      "expect_not": [
+        {"rule": "destroy-after-deinit-in-loop", "line": 19, "note": "after the fix: deinit then destroy"},
+        {"rule": "destroy-after-deinit-in-loop", "line": 26, "note": "after the fix: deinit then destroy"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "e9210dc1503d4ba5eb71a637c2d3bb1fe2711017",
+      "path": "src/bun.js/node/node_fs.zig",
+      "sha256": "3ecc1f21c4369558d92e0c90164524151b3edcad113819b238b8065c9b2de0b8",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/30169",
+      "expect": [
+        {"rule": "missing-errdefer-between-tries", "line": 1298, "note": "Rename: old_path leaks if parsing new_path fails"},
+        {"rule": "missing-errdefer-between-tries", "line": 1811, "note": "Link: old_path leaks if parsing new_path fails"},
+        {"rule": "missing-errdefer-between-tries", "line": 1854, "note": "Symlink: old_path leaks if a later parse fails"},
+        {"rule": "missing-errdefer-between-tries", "line": 1858, "note": "Symlink: new_path leaks if parsing the link type fails"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "23c521573f876177a262731cfed55b9dbc3cce7f",
+      "path": "src/bun.js/node/node_fs.zig",
+      "sha256": "5e14f18d6358c516ee4c213a64b0dcea4c36664eaa863501511690692a4b583c",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/30169",
+      "expect_not": [
+        {"rule": "missing-errdefer-between-tries", "line": 1298, "note": "after the fix: errdefer frees the path"},
+        {"rule": "missing-errdefer-between-tries", "line": 1813, "note": "after the fix: errdefer frees the path"},
+        {"rule": "missing-errdefer-between-tries", "line": 1858, "note": "after the fix: errdefer frees the path"},
+        {"rule": "missing-errdefer-between-tries", "line": 1863, "note": "after the fix: errdefer frees the path"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "6c7e97231b700d3f6d01606c7923a0fd0d830eb6",
+      "path": "src/css/declaration.zig",
+      "sha256": "63c311a505349d8bde9bf49a25005c479b0286e6971bd122af7ffee4e8af38a8",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/27706",
+      "expect": [
+        {"rule": "dead-errdefer-in-result-fn", "line": 73, "note": "errdefer never runs in a Result-returning function"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "6c7e97231b700d3f6d01606c7923a0fd0d830eb6",
+      "path": "src/css/properties/custom.zig",
+      "sha256": "bffd47300735653e9166ab00b0e60f1d3a227bf56b086e83e7567f236278ffaf",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/27706",
+      "expect": [
+        {"rule": "dead-errdefer-in-result-fn", "line": 959, "note": "dead errdefer: light leaks on the error returns"},
+        {"rule": "dead-errdefer-in-result-fn", "line": 966, "note": "dead errdefer; nothing after it returns an error, so no leak"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "97e4b3f2af50cbe762568cbfc6541f53d571e67c",
+      "path": "src/sql/postgres/PostgresSQLConnection.zig",
+      "sha256": "49dabca05881d9487ddf871a8c5a8956c650e9e5019526a8d20def071197bb04",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29864",
+      "expect": [
+        {"rule": "overwrite-without-deinit", "line": 1597, "note": "statement.parameters is overwritten without freeing"},
+        {"rule": "overwrite-without-deinit", "line": 1609, "note": "statement.fields is overwritten without freeing"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "bcf9cd953683370f3877d1eb9fc2503be6e72335",
+      "path": "src/sql/postgres/PostgresSQLConnection.zig",
+      "sha256": "5a94de03c41e1edc497ad192a5121e3d1c549a7a9a304d1f6798d4c6c313c264",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29864",
+      "expect_not": [
+        {"rule": "overwrite-without-deinit", "line": 1601, "note": "after the fix: the old slice is freed first"},
+        {"rule": "overwrite-without-deinit", "line": 1629, "note": "after the fix: the old fields are freed first"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "360bbb56cfabeca9936a6b714b42f40716e879b6",
+      "path": "src/bake/DevServer/DirectoryWatchStore.zig",
+      "sha256": "6a62ba638b9aeb14973585f45c3116d244c33009952d9fb6b3c7b00727bffa8a",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29988",
+      "expect": [
+        {"rule": "free-without-null-then-check", "line": 192, "note": "freed specifier stays in the slot and is freed again by deinit"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "58ed5a898afa1a31029bc1ea06ee80c76f773465",
+      "path": "src/bake/DevServer/DirectoryWatchStore.zig",
+      "sha256": "edb0bc1872838b4d50f68739ca76b8a8c6fe7ad8477084213c7d4ba2048734ea",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29988",
+      "expect_not": [
+        {"rule": "free-without-null-then-check", "line": 192, "note": "after the fix: the slot is reset to empty"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "775a3683a77516c26324b3418c4b9bc611bbc506",
+      "path": "src/bun.js/RuntimeTranspilerStore.zig",
+      "sha256": "bf1be3f9c58afc0b91c5f6080f0f28c6612ecda128180f0490f8d33c4c76648a",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29128",
+      "expect": [
+        {"rule": "publish-then-touch-self", "line": 241, "note": "reads this after pushing it to another thread's queue"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "d81b0cafb8905f525f34191d3a78975695fac7e5",
+      "path": "src/bun.js/RuntimeTranspilerStore.zig",
+      "sha256": "7b5428b0114d5b90d09751b8c0f34214cfa8e0e2835f3b88a40070c2daf54fa5",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/29128",
+      "expect_not": [
+        {"rule": "publish-then-touch-self", "line": 244, "note": "after the fix: only locals are used after the push"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "e73787953d68499d22051de3564b6bf35ceea3e0",
+      "path": "src/bun.js/VirtualMachine.zig",
+      "sha256": "f358bdbdd5e97da5b62ac63ed1fd28d2d4c945ebb31b0e3ddb34ca42d55823d2",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/30151",
+      "expect": [
+        {"rule": "borrowed-slice-into-out-param", "line": 2004, "note": "out-param borrows from a buffer freed by a defer"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "e9210dc1503d4ba5eb71a637c2d3bb1fe2711017",
+      "path": "src/bun.js/VirtualMachine.zig",
+      "sha256": "cc4da3488ed4788a64b274d10de526ce3215b87da632ad9bbede6e636823263c",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/30151",
+      "expect_not": [
+        {"rule": "borrowed-slice-into-out-param", "line": 2007, "note": "after the fix: the string is cloned"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "ffd2240c318036fa1ec72e81e5e6122f83375f8e",
+      "path": "src/ini.zig",
+      "sha256": "76c4cf07ec6151e4d4f0ad0932b735555433820d5c5c46b0fc1551c476d1817e",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/25563",
+      "expect": [
+        {"rule": "borrowed-slice-into-out-param", "line": 1019, "note": "install.ca keeps a slice that does not outlive the parse"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "8941a363c3ffd417c3c72fbabbbaaf99745c9e12",
+      "path": "src/ini.zig",
+      "sha256": "3e478d051424c93ca4ddf516ee984a6ff1665125652b7333b7b12a372f50d021",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/25563",
+      "expect_not": [
+        {"rule": "borrowed-slice-into-out-param", "line": 1019, "note": "after the fix: the string is duped"}
+      ]
+    },
+    {
+      "repo": "lbb00/xperf",
+      "rev": "d9a44cb20957f5bc27b24f23f76617646be080f6",
+      "path": "packages/zperf/examples/p14_alloc_shootout.zig",
+      "sha256": "1ee790e597f929954efff92931096181c8768aabbe1c2064120a786a9c9234fa",
+      "license": "MIT",
+      "closed": true,
+      "expect_not": [
+        {"rule": "index-minus-one-without-zero-guard", "line": 32, "note": "block_size is the constant 64"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 57, "note": "block_size is the constant 64"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 78, "note": "block_size is the constant 64"}
+      ]
+    },
+    {
+      "repo": "lbb00/xperf",
+      "rev": "d9a44cb20957f5bc27b24f23f76617646be080f6",
+      "path": "packages/zperf/examples/p18_labeled_switch.zig",
+      "sha256": "3fb8146323e5a538779834a49b3cc8c525ced070e1770adbae29ef58c519b5a4",
+      "license": "MIT",
+      "closed": true,
+      "expect_not": [
+        {"rule": "index-minus-one-without-zero-guard", "line": 51, "note": "the file builds its own bytecode, which pushes before every pop"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 54, "note": "the file builds its own bytecode, which pushes before every pop"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 78, "note": "the file builds its own bytecode, which pushes before every pop"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 82, "note": "the file builds its own bytecode, which pushes before every pop"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 100, "note": "the file builds its own bytecode, which pushes before every pop"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 105, "note": "the file builds its own bytecode, which pushes before every pop"}
+      ]
+    },
+    {
+      "repo": "lbb00/xperf",
+      "rev": "d9a44cb20957f5bc27b24f23f76617646be080f6",
+      "path": "packages/zperf/examples/p20_buffer_pool.zig",
+      "sha256": "1eb5880446e04170fb81666f5458fd40e6fc1dccb667544f3f9f1d1ef72d741e",
+      "license": "MIT",
+      "closed": true,
+      "expect_not": [
+        {"rule": "index-minus-one-without-zero-guard", "line": 62, "note": "buf_len is the constant 4096"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 80, "note": "buf_len is the constant 4096"}
+      ]
+    },
+    {
+      "repo": "lbb00/xperf",
+      "rev": "d9a44cb20957f5bc27b24f23f76617646be080f6",
+      "path": "packages/zperf/zperf-lint/src/lint.zig",
+      "sha256": "10a499dc0861b3335a7160e126bfa24ff5c50e9139ebbb079d760be2f402d41f",
+      "license": "MIT",
+      "closed": true,
+      "expect_not": [
+        {"rule": "index-minus-one-without-zero-guard", "line": 951, "note": "the branch requires params.len >= 3"}
+      ]
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "dba1bf935390ddb0184a4dc72245454de6c06fd2",
+      "path": "lib/std/multi_array_list.zig",
+      "sha256": "e9dcc13c8b9a850aace63cd70299152270af6e22597e387b2e9266cf316466af",
+      "license": "MIT",
+      "closed": true,
+      "expect_not": [
+        {"rule": "index-minus-one-without-zero-guard", "line": 332, "note": "swapRemove requires a valid index, so the list is nonempty"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 333, "note": "swapRemove requires a valid index, so the list is nonempty"}
+      ]
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "dba1bf935390ddb0184a4dc72245454de6c06fd2",
+      "path": "lib/std/priority_queue.zig",
+      "sha256": "3a7380798dd00f90d5784baa206c717d7a59d48c7ef872837c434a2a614ad08b",
+      "license": "MIT",
+      "closed": true,
+      "expect_not": [
+        {"rule": "index-minus-one-without-zero-guard", "line": 49, "note": "items.len was just incremented"}
+      ]
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "dba1bf935390ddb0184a4dc72245454de6c06fd2",
+      "path": "lib/std/Uri.zig",
+      "sha256": "4a235dacc314a05a0d0ddca7325c627b0b222ad5582540f6d5c68d423c74810c",
+      "license": "MIT",
+      "closed": true,
+      "expect_not": [
+        {"rule": "return-borrowed-payload", "line": 75, "note": "documented: allocates from an arena only if needed, the result is not freed by the caller"}
+      ]
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "dba1bf935390ddb0184a4dc72245454de6c06fd2",
+      "path": "lib/std/zip.zig",
+      "sha256": "59862e1dc7ec2e16963eb5dc24eff63f0adb2a91d63851f8bddef179389bf8ea",
+      "license": "MIT",
+      "closed": true,
+      "expect_not": [
+        {"rule": "array-maxint-off-by-one", "line": 405, "note": "the u16 value is a slice length, and 65535 fits"},
+        {"rule": "array-maxint-off-by-one", "line": 501, "note": "the u16 value is a slice length, and 65535 fits"},
+        {"rule": "index-minus-one-without-zero-guard", "line": 550, "note": "isBadFilename rejected an empty filename above"}
+      ]
     }
   ]
 }

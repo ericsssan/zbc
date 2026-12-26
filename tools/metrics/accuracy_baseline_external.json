@@ -2,25 +2,60 @@
   "corpus": [
     "tools/metrics/external_corpus.json"
   ],
-  "files": 10,
+  "files": 46,
   "labels": {
-    "expect": 6,
-    "expect_not": 11
+    "expect": 31,
+    "expect_not": 52
   },
   "overall": {
-    "tp": 4,
-    "fp": 2,
-    "fn": 2,
-    "precision": 0.6667,
-    "recall": 0.6667
+    "tp": 19,
+    "fp": 21,
+    "fn": 12,
+    "precision": 0.475,
+    "recall": 0.6129
   },
   "rules": {
+    "array-maxint-off-by-one": {
+      "tp": 0,
+      "fp": 2,
+      "fn": 0,
+      "precision": 0.0,
+      "recall": null
+    },
+    "asymmetric-field-free": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "borrowed-slice-into-out-param": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 2,
+      "precision": null,
+      "recall": 0.0
+    },
     "borrowed-slice-into-stack-buffer-returned": {
       "tp": 0,
       "fp": 0,
       "fn": 1,
       "precision": null,
       "recall": 0.0
+    },
+    "clobbered-by-struct-reset": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "dead-errdefer-in-result-fn": {
+      "tp": 3,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
     },
     "defer-and-errdefer-free-overlap": {
       "tp": 1,
@@ -36,6 +71,13 @@
       "precision": null,
       "recall": 0.0
     },
+    "destroy-after-deinit-in-loop": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
     "duplicate-errdefer": {
       "tp": 1,
       "fp": 0,
@@ -43,9 +85,58 @@
       "precision": 1.0,
       "recall": 1.0
     },
+    "free-without-null-then-check": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 1,
+      "precision": null,
+      "recall": 0.0
+    },
     "index-minus-one-without-zero-guard": {
       "tp": 0,
-      "fp": 2,
+      "fp": 18,
+      "fn": 0,
+      "precision": 0.0,
+      "recall": null
+    },
+    "missing-errdefer-between-tries": {
+      "tp": 4,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "overwrite-without-deinit": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 2,
+      "precision": null,
+      "recall": 0.0
+    },
+    "partial-union-write": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 4,
+      "precision": 1.0,
+      "recall": 0.3333
+    },
+    "publish-then-touch-self": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 1,
+      "precision": null,
+      "recall": 0.0
+    },
+    "realloc-byte-count": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "return-borrowed-payload": {
+      "tp": 0,
+      "fp": 1,
       "fn": 0,
       "precision": 0.0,
       "recall": null
@@ -63,34 +154,13 @@
       "fn": 0,
       "precision": 1.0,
       "recall": 1.0
+    },
+    "use-undefined": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
     }
-  },
-  "items": {
-    "tp": [
-      "defer-and-errdefer-free-overlap\tghostty-org/ghostty@5d19b24776aa/src/font/Atlas.zig:297",
-      "duplicate-errdefer\ttigerbeetle/tigerbeetle@d6eff0f84b76/src/tigerbeetle/main.zig:202",
-      "sentinel-strip-free-size-mismatch\tghostty-org/ghostty@230014a536af/src/main_c.zig:132",
-      "stack-fallback-escape\tghostty-org/ghostty@dd06d8a13b39/src/termio/shell_integration.zig:356"
-    ],
-    "fn": [
-      "borrowed-slice-into-stack-buffer-returned\tziglang/zig@dba1bf935390/lib/std/zig/system.zig:224",
-      "deinit-order-violates-construction-dep\ttigerbeetle/tigerbeetle@b771d8b57c22/src/lsm/manifest_log_fuzz.zig:517"
-    ],
-    "fp_known": [
-      "index-minus-one-without-zero-guard\tziglang/zig@dba1bf935390/lib/std/array_list.zig:547",
-      "index-minus-one-without-zero-guard\tziglang/zig@dba1bf935390/lib/std/array_list.zig:1350"
-    ],
-    "fp_unlabeled": [],
-    "unlabeled": [
-      "index-minus-one-without-zero-guard\tziglang/zig@dba1bf935390/lib/std/zig/system.zig:324"
-    ]
-  },
-  "label_lines": {
-    "stack-fallback-escape\tghostty-org/ghostty@dd06d8a13b39/src/termio/shell_integration.zig:356": "ca1c0bfdb7ea",
-    "defer-and-errdefer-free-overlap\tghostty-org/ghostty@5d19b24776aa/src/font/Atlas.zig:297": "09dd730708f5",
-    "sentinel-strip-free-size-mismatch\tghostty-org/ghostty@230014a536af/src/main_c.zig:132": "3bf8c086ef54",
-    "duplicate-errdefer\ttigerbeetle/tigerbeetle@d6eff0f84b76/src/tigerbeetle/main.zig:202": "529263850858",
-    "deinit-order-violates-construction-dep\ttigerbeetle/tigerbeetle@b771d8b57c22/src/lsm/manifest_log_fuzz.zig:517": "94671c92d445",
-    "borrowed-slice-into-stack-buffer-returned\tziglang/zig@dba1bf935390/lib/std/zig/system.zig:224": "6dbdd439f66a"
   }
 }

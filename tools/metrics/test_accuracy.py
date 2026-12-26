@@ -4,7 +4,9 @@ the harness-error paths (crash, hang, unanalyzable file, parse error).
 
 Run: python3 tools/metrics/test_accuracy.py
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -12,6 +14,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import accuracy as acc  # noqa: E402
@@ -231,6 +234,67 @@ class ExternalCache(unittest.TestCase):
         self.assertIn("IncompleteRead", error["message"])
         self.assertFalse(os.path.exists(
             os.path.join(self.cache, "o/r", "a" * 40, "src/x.zig")))
+
+
+class CountsOnly(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        entry = {"name": "o/r@abc/secret.zig", "path": __file__,
+                 "expect": {("rule-a", 1)}, "expect_not": set(), "closed": True}
+        for name, value in (("known_rule_ids", RULES),
+                            ("load_external", [entry]),
+                            ("check_parses", None),
+                            ("run_zbc", {("rule-a", 1), ("rule-b", 2)})):
+            patch = mock.patch.object(acc, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_main(self, *extra):
+        out = io.StringIO()
+        argv = ["accuracy.py", "--external", "--zbc", __file__, "--zig", "zig",
+                "--baseline", os.path.join(self.dir, "base.json"), *extra]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), \
+                contextlib.redirect_stdout(out):
+            acc.main()
+        return out.getvalue()
+
+    def read(self, name):
+        with open(os.path.join(self.dir, name)) as f:
+            return f.read()
+
+    def test_published_outputs_name_no_finding(self):
+        report = os.path.join(self.dir, "report.json")
+        out = self.run_main("--update-baseline", "--json", report)
+        out += self.run_main()
+        for text in (out, self.read("base.json"), self.read("report.json")):
+            self.assertNotIn("secret.zig", text)
+        self.assertEqual(json.loads(self.read("report.json"))["overall"]["tp"], 1)
+
+    def test_error_report_drops_quoted_zbc_output(self):
+        report = os.path.join(self.dir, "report.json")
+        error = acc.HarnessError("o/r: zbc exited 3:\nsecret.zig:7: finding")
+        err = io.StringIO()
+        with mock.patch.object(acc, "run_zbc", side_effect=error), \
+                contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            self.run_main("--json", report)
+        for text in (err.getvalue(), self.read("report.json")):
+            self.assertIn("zbc exited 3", text)
+            self.assertNotIn("secret.zig:7", text)
+
+    def test_details_keeps_the_findings(self):
+        self.run_main("--no-baseline", "--details",
+                      os.path.join(self.dir, "details.json"))
+        items = json.loads(self.read("details.json"))["items"]
+        self.assertEqual(items["tp"], ["rule-a\to/r@abc/secret.zig:1"])
+
+    def test_details_inside_the_repo_is_refused(self):
+        path = os.path.join(acc.REPO, "details.json")
+        with contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit):
+            self.run_main("--no-baseline", "--details", path)
+        self.assertFalse(os.path.exists(path))
 
 
 class Compare(unittest.TestCase):
