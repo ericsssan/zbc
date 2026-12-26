@@ -17,10 +17,10 @@ Known limits, all tracked in the open:
 
 - Rules miss bugs. On zbc's own labeled fixtures, recall is 96.8%
   (61 of 63) and precision 100% (no false positives); these are the
-  cases the rules were written for. On the pinned ten-file external
-  sample, 4 of 6 scored findings were correct (66.7% precision), and zbc
-  found 4 of 6 labeled bugs (66.7% recall). The sample is too small to
-  infer overall precision. The two fixture
+  cases the rules were written for. On the pinned 46-file external
+  sample, 19 of 40 scored findings were correct (47.5% precision), and
+  zbc found 19 of 31 labeled bugs (61.3% recall). The sample is too small
+  and too skewed to infer overall accuracy. The two fixture
   misses are the original
   [bun#29422](https://github.com/oven-sh/bun/pull/29422) Decompressor
   and Body shapes for `partial-union-write`: the half-written union is

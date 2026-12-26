@@ -87,7 +87,8 @@ library's `array_list.zig` records the reason for each label.
 The **External accuracy (advisory)** workflow runs nightly at 02:23 UTC
 and can be dispatched from Actions. It checks the corpus hashes even on
 a cache hit, reports precision and recall without enforcing a baseline,
-and uploads `external-accuracy.json`. A completed report has
+and uploads `external-accuracy.json`, which holds counts only. A
+completed report has
 `"status": "complete"`. A failed run uploads `"status": "error"` with a
 `phase` of `setup`, `fetch`, or `scan`. When the harness reports an error,
 the JSON includes its message and, for per-file failures, the corpus
@@ -98,7 +99,14 @@ independently of pull request checks.
 tools/metrics/accuracy.py --external                 # fetch if needed, score
 tools/metrics/accuracy.py --external --fetch-only    # just fill the cache
 tools/metrics/accuracy.py --external --offline       # never touch the network
+tools/metrics/accuracy.py --external --details FILE  # list each finding
 ```
+
+For the external corpus, the checked-in baseline and the `--json` report
+hold only the file and label totals and the per-rule and overall counts.
+`--details` writes the per-finding lists to a file outside the repo; keep
+it local. With a counts-only baseline, a run compares recall and counts
+but can't list which findings changed.
 
 To add an external case, take the upstream PR's base commit (`gh pr view
 N --repo O/R --json baseRefOid`), find the bug line in that revision,
@@ -122,7 +130,8 @@ listed under the table. In CI the same per-rule deltas go to the job
 summary.
 
 The JSON report (`--json`, same shape as the baseline) has the overall
-and per-rule counts, precision and recall, and every finding sorted into
+and per-rule counts, precision and recall. For the in-repo corpus (and
+in the external `--details` file) it also has every finding sorted into
 `tp`, `fn`, `fp_known`, `fp_unlabeled` and `unlabeled` as
 `rule<TAB>file:line`. `label_lines` maps each `tp` and `fn` key to a
 12-hex sha256 of its label line and the line on each side (whitespace
@@ -260,8 +269,8 @@ python3 tools/metrics/accuracy.py --external --update-baseline
 ```
 
 Commit the baseline files with the change. Their diff is the record of
-what moved: per-rule counts and the exact findings that changed
-category. If recall goes down on purpose (a label was wrong, or a rule is
+what moved: per-rule counts and, for the in-repo corpus, the exact
+findings that changed category. If recall goes down on purpose (a label was wrong, or a rule is
 narrowed to cut FPs), say so in the PR and add the
 `accuracy-baseline-change` label, or the baseline guard above fails.
 
@@ -284,14 +293,25 @@ The FPs are `missing-errdefer-between-tries` on a `file` closed before
 the later `try`, and `tagged-union-payload-early-exit` on a local that
 dies with the frame. Both lists are tracked in #41.
 
-`accuracy_baseline_external.json` (pinned ten-file external sample):
+`accuracy_baseline_external.json` (pinned 46-file external sample):
 
 | Run | TP | FP | FN | precision | recall |
 |---|---:|---:|---:|---:|---:|
-| Current baseline | 4 | 2 | 2 | 66.7% | 66.7% |
+| Current baseline | 19 | 21 | 12 | 47.5% | 61.3% |
+| Ten files, before this sample grew | 4 | 2 | 2 | 66.7% | 66.7% |
 | First sample (`b72e5dd`) | 4 | 8 | 2 | 33.3% | 66.7% |
 
-The ten-file sample is too small to estimate overall precision.
+The rows cover different files, so they don't compare rules before and
+after. The sample is still too small and too skewed to estimate zbc's
+precision or recall in general:
+
+- Most known bugs come from the fix PRs the rules were written from, so
+  recall is optimistic.
+- Every false positive is in a closed-world file. Those files come from
+  the Zig standard library and from xperf (benchmarks and a lint tool),
+  so they aren't a cross-section of real projects.
+- Files that use bun's `#private` field syntax don't parse with stock Zig,
+  so the harness can't score them.
 
 ## regress.py
 

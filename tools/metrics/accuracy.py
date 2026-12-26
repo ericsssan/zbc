@@ -25,7 +25,9 @@ The external corpus (--external) is a manifest of real-world files at
 pinned upstream revisions, labeled in the manifest rather than inline,
 and fetched into a cache outside the repo. In open-world files only
 labeled findings are scored. In closed-world files all findings are
-scored. See tools/metrics/README.md.
+scored. The external baseline and --json report hold counts only; the
+per-finding lists are written only to a local --details file. See
+tools/metrics/README.md.
 
 Usage:
     accuracy.py [PATH ...]            # default PATH: test/fixtures
@@ -33,6 +35,7 @@ Usage:
     accuracy.py --json report.json    # also write the full report
     accuracy.py --no-baseline         # just print the numbers
     accuracy.py --external            # the pinned real-world corpus
+    accuracy.py --external --details FILE   # per-finding lists, local only
 
 Exit code: 0 ok, 1 recall dropped against the baseline, 2 harness error
 (zbc crashed, timed out, could not analyze a file, a file does not
@@ -554,8 +557,9 @@ def stale_label_lines(report, base):
 
 
 def compare(report, base):
-    """Return (lost_tps, rules_with_recall_drop)."""
-    lost, _ = moved_tps(report, base)
+    """Return (lost_tps, rules_with_recall_drop).  A counts-only baseline
+    lists no findings, so only recall is compared."""
+    lost = moved_tps(report, base)[0] if "items" in base else []
     dropped = []
     rows = dict(report["rules"])
     rows["OVERALL"] = report["overall"]
@@ -573,6 +577,11 @@ def compare(report, base):
 def baseline_view(report, corpus):
     """The report plus the corpus it was taken over (what gets checked in)."""
     return {"corpus": corpus, **report}
+
+
+def counts_only(view):
+    """A view without anything that identifies a single finding."""
+    return {k: view[k] for k in ("corpus", "files", "labels", "overall", "rules")}
 
 
 def print_changes(report, base, lost):
@@ -658,7 +667,11 @@ def main():
                     help="report only; don't compare against a baseline")
     ap.add_argument("--update-baseline", action="store_true",
                     help="write the current numbers as the new baseline")
-    ap.add_argument("--json", metavar="FILE", help="write the full report as JSON")
+    ap.add_argument("--json", metavar="FILE",
+                    help="write the report as JSON (counts only with --external)")
+    ap.add_argument("--details", metavar="FILE",
+                    help="with --external, write the full per-finding report to "
+                         "FILE, which must be outside the repo; don't publish it")
     ap.add_argument("--timeout", type=float, default=300,
                     help="seconds before a zbc run counts as hung (default 300)")
     ap.add_argument("-j", "--jobs", type=int, default=4,
@@ -676,6 +689,12 @@ def main():
             die(f"--compare-baselines: {e}")
     if args.external and args.paths:
         ap.error("give either corpus paths or --external, not both")
+    if args.details:
+        if not args.external:
+            ap.error("--details needs --external")
+        inside = os.path.realpath(REPO) + os.sep
+        if os.path.realpath(args.details).startswith(inside):
+            ap.error("--details must be outside the repo")
     if args.external:
         corpus = [os.path.relpath(os.path.abspath(args.external), REPO)]
         args.baseline = args.baseline or DEFAULT_EXTERNAL_BASELINE
@@ -720,9 +739,15 @@ def main():
         if errors:
             raise CorpusErrors(errors)
     except (HarnessError, subprocess.TimeoutExpired, OSError, ValueError, KeyError) as e:
-        print(f"accuracy: harness error — no numbers reported:\n{e}", file=sys.stderr)
+        errors = e.errors if isinstance(e, CorpusErrors) else [{"message": str(e)}]
+        text = str(e)
+        if args.external:
+            # Later lines can quote zbc's output, findings included.
+            errors = [{**err, "message": err["message"].split("\n")[0]}
+                      for err in errors]
+            text = "\n".join(err["message"] for err in errors)
+        print(f"accuracy: harness error — no numbers reported:\n{text}", file=sys.stderr)
         if args.external and args.json:
-            errors = e.errors if isinstance(e, CorpusErrors) else [{"message": str(e)}]
             with open(args.json, "w") as fh:
                 json.dump({"status": "error", "phase": phase, "errors": errors}, fh, indent=2)
                 fh.write("\n")
@@ -732,9 +757,16 @@ def main():
                                 e["closed"]) for e in entries},
                    {e["name"]: texts[e["name"]] for e in entries})
 
+    view = baseline_view(report, corpus)
+    if args.details:
+        with open(args.details, "w") as fh:
+            json.dump(view, fh, indent=2)
+            fh.write("\n")
+    if args.external:
+        view = counts_only(view)
     if args.json:
         with open(args.json, "w") as fh:
-            json.dump(baseline_view(report, corpus), fh, indent=2)
+            json.dump(view, fh, indent=2)
             fh.write("\n")
 
     o = report["overall"]
@@ -743,11 +775,11 @@ def main():
           f"{report['labels']['expect_not']} known non-findings")
     if report["items"]["unlabeled"]:
         print(f"{len(report['items']['unlabeled'])} finding(s) on unlabeled lines "
-              "of the open-world corpus, not scored (see --json)")
+              "of the open-world corpus, not scored (see --details)")
 
     if args.update_baseline:
         with open(args.baseline, "w") as fh:
-            json.dump(baseline_view(report, corpus), fh, indent=2)
+            json.dump(view, fh, indent=2)
             fh.write("\n")
         print_table(report)
         print(f"\nbaseline written to {os.path.relpath(args.baseline, REPO)}: "
@@ -771,7 +803,8 @@ def main():
     lost, dropped = compare(report, base)
     print_table(report, base)
 
-    print_changes(report, base, lost)
+    if "items" in base:
+        print_changes(report, base, lost)
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -794,7 +827,8 @@ def main():
         sys.exit(1)
     if stale:
         sys.exit(1)
-    if report["rules"] != base["rules"] or report["items"] != base["items"]:
+    if (report["rules"] != base["rules"]
+            or ("items" in base and report["items"] != base["items"])):
         print("\n✓ no recall drop; the numbers differ from the baseline, so "
               "run with --update-baseline to lock them in")
     else:
