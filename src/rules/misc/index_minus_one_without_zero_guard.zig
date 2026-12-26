@@ -62,9 +62,14 @@
 //!      A comptime subscript is bounds-checked at compile time.
 //!      Covers `comptime assert(fmt[fmt.len - 1] == '\n')`.
 //!
-//!   6. Adjacent element access: the previous statement is `const x = c[k];`
-//!      or `c[k] = v;` and `c` is a declared slice without a sentinel.
+//!   6. Adjacent element access: the previous statement is `const x = c[k];`,
+//!      `const x = &c[k];` or `c[k] = v;`, `c` is a parameter or a field of a
+//!      `Self` parameter declared as a slice without a sentinel, and neither
+//!      statement can write `c` first (`collectAfterElementAccess`).
 //!      Covers the last-element read in a swap-remove.
+//!
+//!   7. Zero access (window 40): `IDENT [ 0 ]` before the subscript.  It does
+//!      not look at the type, so it also silences sentinel-terminated slices.
 
 const std = @import("std");
 const Ast = std.zig.Ast;
@@ -303,7 +308,8 @@ fn lastElementAfterLengthIncrement(
 /// the next statement in the block sees `c.len >= 1`.  That does not hold for
 /// a sentinel-terminated slice, where `c[0]` is valid at length zero, so `c`
 /// must have a declared slice type with no sentinel.  Neither statement may
-/// contain a call, block, loop or `defer`: each can let `c` shrink first.
+/// contain a call, a builtin that writes memory, `asm`, a block, a loop or a
+/// `defer`: each can let `c` shrink first.  `assert(` is not counted as a call.
 fn collectAfterElementAccess(
     gpa: std.mem.Allocator,
     tree: *const Ast,
@@ -351,12 +357,19 @@ fn elementAccessOf(tree: *const Ast, stmt: Ast.Node.Index) ?Ast.Node.Index {
     return if (tree.nodeTag(access) == .array_access) access else null;
 }
 
+/// Builtins that write through a pointer argument, so `callInTokens` is not enough.
+const writing_builtins: std.StaticStringMap(void) = .initComptime(.{
+    .{"@atomicRmw"}, .{"@atomicStore"}, .{"@cmpxchgStrong"}, .{"@cmpxchgWeak"},
+    .{"@memcpy"},    .{"@memmove"},     .{"@memset"},
+});
+
 fn isStraightLine(tree: *const Ast, node: Ast.Node.Index) bool {
     const first = tree.firstToken(node);
     const last = tree.lastToken(node);
-    for (tree.tokens.items(.tag)[first .. last + 1]) |tag| {
+    for (tree.tokens.items(.tag)[first .. last + 1], first..) |tag, token| {
         switch (tag) {
-            .l_brace, .keyword_while, .keyword_for, .keyword_defer, .keyword_errdefer => return false,
+            .l_brace, .keyword_while, .keyword_for, .keyword_defer, .keyword_errdefer, .keyword_asm => return false,
+            .builtin => if (writing_builtins.has(tree.tokenSlice(@intCast(token)))) return false,
             else => {},
         }
     }
@@ -4567,12 +4580,15 @@ test "index-minus-one-without-zero-guard: element access that does not prove non
     );
     // Something between the access and the use.
     try testing.expectFires(check, R,
-        \\fn last(s: []u8, i: usize) u8 {
-        \\    var v = s;
-        \\    const head = v[i];
-        \\    v.len = 0;
-        \\    return head + v[v.len - 1];
-        \\}
+        \\const Buffer = struct {
+        \\    const Self = @This();
+        \\    bytes: []u8,
+        \\    fn last(self: *Self, i: usize) u8 {
+        \\        const head = self.bytes[i];
+        \\        self.bytes.len = 0;
+        \\        return head + self.bytes[self.bytes.len - 1];
+        \\    }
+        \\};
     );
     // Calls and blocks on either side can shrink the slice.
     try testing.expectFires(check, R,
@@ -4610,18 +4626,35 @@ test "index-minus-one-without-zero-guard: element access that does not prove non
     );
     // A loop or a `defer` reads the slice after it may have shrunk.
     try testing.expectFires(check, R,
-        \\fn drain(a: []u8, i: usize, out: *u8) void {
-        \\    var s = a;
-        \\    const head = s[i];
-        \\    while (head != 0) : (s.len -= 1) out.* = s[s.len - 1];
-        \\}
+        \\const Buffer = struct {
+        \\    const Self = @This();
+        \\    bytes: []u8,
+        \\    fn drain(self: *Self, i: usize, out: *u8) void {
+        \\        const head = self.bytes[i];
+        \\        while (head != 0) : (self.bytes.len -= 1) out.* = self.bytes[self.bytes.len - 1];
+        \\    }
+        \\};
     );
     try testing.expectFires(check, R,
-        \\fn drain(a: []u8, i: usize, out: *u8) void {
-        \\    var s = a;
-        \\    const head = s[i];
-        \\    defer out.* = s[s.len - 1];
-        \\    s.len = head;
-        \\}
+        \\const Buffer = struct {
+        \\    const Self = @This();
+        \\    bytes: []u8,
+        \\    fn drain(self: *Self, i: usize, out: *u8) void {
+        \\        const head = self.bytes[i];
+        \\        defer out.* = self.bytes[self.bytes.len - 1];
+        \\        self.bytes.len = head;
+        \\    }
+        \\};
+    );
+    // A builtin can write the length.
+    try testing.expectFires(check, R,
+        \\const Buffer = struct {
+        \\    const Self = @This();
+        \\    bytes: []u8,
+        \\    fn last(self: *Self, i: usize) usize {
+        \\        const head = self.bytes[i];
+        \\        return head + @atomicRmw(usize, &self.bytes.len, .Xchg, 0, .seq_cst) + self.bytes[self.bytes.len - 1];
+        \\    }
+        \\};
     );
 }
