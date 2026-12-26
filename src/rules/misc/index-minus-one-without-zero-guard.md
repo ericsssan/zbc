@@ -53,6 +53,18 @@ a later subscript inside its target body.
 
 An empty-body `if (n == 0) {}` is not a guard.
 
+An element access in the previous statement counts for the same slice's
+`len - 1`, because it only completes when the slice is not empty:
+
+```zig
+const val = items[i];       // items: []T
+items[i] = items[items.len - 1];
+```
+
+The slice type must be visible and have no sentinel (`s[0]` is valid on an
+empty `[:0]u8`), and neither statement may contain a call,
+block, loop or `defer`.
+
 For a global, a field path (`self.n`), or a local whose address is taken
 (`&n`) anywhere in the function, any call between the guard and the
 subscript drops the guard: the callee may write the value.  A call inside
