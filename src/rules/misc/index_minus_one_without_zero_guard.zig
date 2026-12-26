@@ -18,7 +18,7 @@
 //!   Form C: `[ identifier . identifier . len - 1 ]`       (9 tokens)
 //!   Fire at the `l_bracket` token.
 //!
-//! Suppression (six checks, all applied):
+//! Suppression:
 //!
 //!   1. Same-expression `and`-guard (window 15): `GUARD_IDENT (> N | >= N | !=) 0
 //!      keyword_and` immediately before the array identifier.
@@ -61,6 +61,15 @@
 //!   5. Comptime context (window 5): `keyword_comptime` within 5 tokens of `[`.
 //!      A comptime subscript is bounds-checked at compile time.
 //!      Covers `comptime assert(fmt[fmt.len - 1] == '\n')`.
+//!
+//!   6. Adjacent element access: the previous statement is `const x = c[k];`,
+//!      `const x = &c[k];` or `c[k] = v;`, `c` is a parameter or a field of a
+//!      `Self` parameter declared as a slice without a sentinel, and neither
+//!      statement can write `c` first (`collectAfterElementAccess`).
+//!      Covers the last-element read in a swap-remove.
+//!
+//!   7. Zero access (window 40): `IDENT [ 0 ]` before the subscript.  It does
+//!      not look at the type, so it also silences sentinel-terminated slices.
 
 const std = @import("std");
 const Ast = std.zig.Ast;
@@ -232,8 +241,9 @@ pub fn check(
     // Empty when the engine is absent.
     var ident_nodes: std.AutoHashMapUnmanaged(Ast.TokenIndex, Ast.Node.Index) = .empty;
     defer ident_nodes.deinit(gpa);
-    var after_length_increment: std.AutoHashMapUnmanaged(Ast.TokenIndex, void) = .empty;
-    defer after_length_increment.deinit(gpa);
+    // Subscripts proven nonempty by the statement just before them.
+    var adjacent_proven: std.AutoHashMapUnmanaged(Ast.TokenIndex, void) = .empty;
+    defer adjacent_proven.deinit(gpa);
     {
         var ni: u32 = 0;
         while (ni < tree.nodes.len) : (ni += 1) {
@@ -246,8 +256,9 @@ pub fn check(
             if (stmts.len < 2) continue;
             for (stmts[0 .. stmts.len - 1], stmts[1..]) |previous, next| {
                 if (lastElementAfterLengthIncrement(tree, previous, next)) |bracket| {
-                    try after_length_increment.put(gpa, bracket, {});
+                    try adjacent_proven.put(gpa, bracket, {});
                 }
+                try collectAfterElementAccess(gpa, tree, previous, next, &adjacent_proven);
             }
         }
     }
@@ -255,7 +266,7 @@ pub fn check(
     var proto_buf: [1]Ast.Node.Index = undefined;
     var fns = tokens.iterFnDecls(tree);
     while (fns.next(&proto_buf)) |fn_entry| {
-        try checkBody(gpa, tree, fn_entry.body, problems, &ctx, cache, &ident_nodes, &after_length_increment);
+        try checkBody(gpa, tree, fn_entry.body, problems, &ctx, cache, &ident_nodes, &adjacent_proven);
     }
 }
 
@@ -293,6 +304,184 @@ fn lastElementAfterLengthIncrement(
     return tree.nodeMainToken(access);
 }
 
+/// `const x = c[k];` or `c[k] = v;` only completes when `k` is in bounds, so
+/// the next statement in the block sees `c.len >= 1`.  That does not hold for
+/// a sentinel-terminated slice, where `c[0]` is valid at length zero, so `c`
+/// must have a declared slice type with no sentinel.  Neither statement may
+/// contain a call, a builtin that writes memory, `asm`, a block, a loop or a
+/// `defer`: each can let `c` shrink first.  `assert(` is not counted as a call.
+fn collectAfterElementAccess(
+    gpa: std.mem.Allocator,
+    tree: *const Ast,
+    previous: Ast.Node.Index,
+    next: Ast.Node.Index,
+    out: *std.AutoHashMapUnmanaged(Ast.TokenIndex, void),
+) !void {
+    const access = elementAccessOf(tree, previous) orelse return;
+    const slice, _ = tree.nodeData(access).node_and_node;
+    if (!isStraightLine(tree, previous) or !isStraightLine(tree, next)) return;
+
+    const tags = tree.tokens.items(.tag);
+    const first = tree.firstToken(slice);
+    const width = tree.lastToken(slice) - first + 1;
+    const last = tree.lastToken(next);
+    var known_plain: ?bool = null;
+    var t = tree.firstToken(next);
+    // `[ slice . len - 1 ]`
+    while (t + width + 5 <= last) : (t += 1) {
+        if (tags[t] != .l_bracket) continue;
+        const dot = t + 1 + width;
+        if (tags[dot] != .period or tags[dot + 2] != .minus or tags[dot + 4] != .r_bracket) continue;
+        if (!std.mem.eql(u8, tree.tokenSlice(dot + 1), "len")) continue;
+        if (!std.mem.eql(u8, tree.tokenSlice(dot + 3), "1")) continue;
+        for (0..width) |i| {
+            const offset: u32 = @intCast(i);
+            if (!std.mem.eql(u8, tree.tokenSlice(first + offset), tree.tokenSlice(t + 1 + offset))) break;
+        } else {
+            if (known_plain == null) known_plain = isDeclaredPlainSlice(tree, slice);
+            if (known_plain.?) try out.put(gpa, t, {});
+        }
+    }
+}
+
+/// The single-element access a statement performs unconditionally:
+/// `const x = c[k];`, `const x = &c[k];` or `c[k] = v;`.
+fn elementAccessOf(tree: *const Ast, stmt: Ast.Node.Index) ?Ast.Node.Index {
+    var access: Ast.Node.Index = undefined;
+    if (tree.fullVarDecl(stmt)) |decl| {
+        access = decl.ast.init_node.unwrap() orelse return null;
+        if (tree.nodeTag(access) == .address_of) access = tree.nodeData(access).node;
+    } else if (tree.nodeTag(stmt) == .assign) {
+        access, _ = tree.nodeData(stmt).node_and_node;
+    } else return null;
+    return if (tree.nodeTag(access) == .array_access) access else null;
+}
+
+/// Builtins that write through a pointer argument, so `callInTokens` is not enough.
+const writing_builtins: std.StaticStringMap(void) = .initComptime(.{
+    .{"@atomicRmw"}, .{"@atomicStore"}, .{"@cmpxchgStrong"}, .{"@cmpxchgWeak"},
+    .{"@memcpy"},    .{"@memmove"},     .{"@memset"},
+});
+
+fn isStraightLine(tree: *const Ast, node: Ast.Node.Index) bool {
+    const first = tree.firstToken(node);
+    const last = tree.lastToken(node);
+    for (tree.tokens.items(.tag)[first .. last + 1], first..) |tag, token| {
+        switch (tag) {
+            .l_brace, .keyword_while, .keyword_for, .keyword_defer, .keyword_errdefer, .keyword_asm => return false,
+            .builtin => if (writing_builtins.has(tree.tokenSlice(@intCast(token)))) return false,
+            else => {},
+        }
+    }
+    return !value_range.callInTokens(tree, first, last + 1);
+}
+
+/// True when `slice` is a parameter, or a field of a `Self` parameter, whose
+/// declared type is a slice without a sentinel.
+fn isDeclaredPlainSlice(tree: *const Ast, slice: Ast.Node.Index) bool {
+    const at = tree.firstToken(slice);
+    switch (tree.nodeTag(slice)) {
+        .identifier => {
+            const type_expr = paramType(tree, at, tree.tokenSlice(at)) orelse return false;
+            return isPlainSliceType(tree, type_expr, 0);
+        },
+        .field_access => {
+            const base, const field_token = tree.nodeData(slice).node_and_token;
+            if (tree.nodeTag(base) != .identifier) return false;
+            var receiver = paramType(tree, at, tree.tokenSlice(at)) orelse return false;
+            if (tree.fullPtrType(receiver)) |pointer| {
+                if (pointer.size != .one) return false;
+                receiver = pointer.ast.child_type;
+            }
+            // `Self` must name the container that declares the field.
+            if (tree.nodeTag(receiver) != .identifier) return false;
+            var buf: [2]Ast.Node.Index = undefined;
+            const container = innermostContainer(tree, at, &buf) orelse return false;
+            const self_init = constInit(tree, container.ast.members, tree.getNodeSource(receiver)) orelse return false;
+            if (!std.mem.eql(u8, tree.getNodeSource(self_init), "@This()")) return false;
+            for (container.ast.members) |member| {
+                const field = tree.fullContainerField(member) orelse continue;
+                if (!std.mem.eql(u8, tree.tokenSlice(field.ast.main_token), tree.tokenSlice(field_token))) continue;
+                const type_expr = field.ast.type_expr.unwrap() orelse return false;
+                return isPlainSliceType(tree, type_expr, 0);
+            }
+            return false;
+        },
+        else => return false,
+    }
+}
+
+/// Declared type of parameter `name` of the innermost function around `at`.
+fn paramType(tree: *const Ast, at: Ast.TokenIndex, name: []const u8) ?Ast.Node.Index {
+    var best: ?Ast.Node.Index = null;
+    var best_first: Ast.TokenIndex = 0;
+    var proto_buf: [1]Ast.Node.Index = undefined;
+    var fns = tokens.iterFnDecls(tree);
+    while (fns.next(&proto_buf)) |entry| {
+        const first = tree.firstToken(entry.body);
+        if (at < first or at > tree.lastToken(entry.body) or first < best_first) continue;
+        best_first = first;
+        best = null;
+        var params = entry.proto.iterate(tree);
+        while (params.next()) |param| {
+            const name_token = param.name_token orelse continue;
+            if (std.mem.eql(u8, tree.tokenSlice(name_token), name)) best = param.type_expr;
+        }
+    }
+    return best;
+}
+
+fn innermostContainer(tree: *const Ast, at: Ast.TokenIndex, buf: *[2]Ast.Node.Index) ?Ast.full.ContainerDecl {
+    var best: ?Ast.Node.Index = null;
+    var best_first: Ast.TokenIndex = 0;
+    var i: u32 = 1;
+    while (i < tree.nodes.len) : (i += 1) {
+        const node: Ast.Node.Index = @enumFromInt(i);
+        var scratch: [2]Ast.Node.Index = undefined;
+        if (tree.fullContainerDecl(&scratch, node) == null) continue;
+        const first = tree.firstToken(node);
+        if (at < first or at > tree.lastToken(node) or first < best_first) continue;
+        best_first = first;
+        best = node;
+    }
+    return tree.fullContainerDecl(buf, best orelse .root);
+}
+
+fn constInit(tree: *const Ast, members: []const Ast.Node.Index, name: []const u8) ?Ast.Node.Index {
+    for (members) |member| {
+        const decl = tree.fullVarDecl(member) orelse continue;
+        if (!std.mem.eql(u8, tree.tokenSlice(decl.ast.mut_token + 1), name)) continue;
+        if (tree.tokens.items(.tag)[decl.ast.mut_token] != .keyword_const) return null;
+        return decl.ast.init_node.unwrap();
+    }
+    return null;
+}
+
+/// `[]T`, a local or file-level alias of one, or an `if` choosing between two.
+fn isPlainSliceType(tree: *const Ast, node: Ast.Node.Index, depth: u8) bool {
+    if (depth > 4) return false;
+    if (tree.fullPtrType(node)) |pointer| {
+        return pointer.size == .slice and pointer.ast.sentinel == .none;
+    }
+    if (tree.fullIf(node)) |choice| {
+        const otherwise = choice.ast.else_expr.unwrap() orelse return false;
+        return isPlainSliceType(tree, choice.ast.then_expr, depth + 1) and
+            isPlainSliceType(tree, otherwise, depth + 1);
+    }
+    switch (tree.nodeTag(node)) {
+        .grouped_expression => return isPlainSliceType(tree, tree.nodeData(node).node_and_token[0], depth + 1),
+        .identifier => {
+            const name = tree.getNodeSource(node);
+            var buf: [2]Ast.Node.Index = undefined;
+            const container = innermostContainer(tree, tree.firstToken(node), &buf) orelse return false;
+            const alias = constInit(tree, container.ast.members, name) orelse
+                constInit(tree, tree.rootDecls(), name) orelse return false;
+            return isPlainSliceType(tree, alias, depth + 1);
+        },
+        else => return false,
+    }
+}
+
 fn checkBody(
     gpa: std.mem.Allocator,
     tree: *const Ast,
@@ -301,7 +490,7 @@ fn checkBody(
     ctx: *const FileCtx,
     cache: *file_cache_mod.FileCache,
     ident_nodes: *const std.AutoHashMapUnmanaged(Ast.TokenIndex, Ast.Node.Index),
-    after_length_increment: *const std.AutoHashMapUnmanaged(Ast.TokenIndex, void),
+    adjacent_proven: *const std.AutoHashMapUnmanaged(Ast.TokenIndex, void),
 ) !void {
     const tags = tree.tokens.items(.tag);
     const first = tree.firstToken(body);
@@ -384,6 +573,7 @@ fn checkBody(
         {
             const outer_name = tree.tokenSlice(t + 1);
             const idx_name = tree.tokenSlice(t + 3);
+            if (adjacent_proven.contains(t)) continue;
             // `constants.X` is a comptime namespace in Zig; subscripts are safe.
             if (std.mem.eql(u8, outer_name, "constants")) continue;
             if (hasAndGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
@@ -427,7 +617,7 @@ fn checkBody(
         {
             const recv_name = tree.tokenSlice(t + 1);
             const field_name = tree.tokenSlice(t + 3);
-            if (after_length_increment.contains(t)) continue;
+            if (adjacent_proven.contains(t)) continue;
             if (std.mem.eql(u8, recv_name, "constants")) continue;
             if (hasAndGuard(tags, tree, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasOrGuard(tags, tree, first, last, t, &.{ recv_name, field_name, "len" })) continue;
@@ -4298,5 +4488,173 @@ test "index-minus-one-without-zero-guard: adjacent increment must prove the inde
         \\    b.bytes.len += 1;
         \\    return b.bytes[b.bytes.len - 1];
         \\}
+    );
+}
+
+test "index-minus-one-without-zero-guard: adjacent element access proves nonempty" {
+    // Swap-remove through a `Self` field whose slice type is an alias.
+    try testing.expectNoFire(check,
+        \\fn List(comptime T: type, comptime wide: bool) type {
+        \\    return struct {
+        \\        const Self = @This();
+        \\        items: Slice = &.{},
+        \\        pub const Slice = if (wide) ([]align(8) T) else []T;
+        \\        fn swapRemove(self: *Self, i: usize) T {
+        \\            const val = self.items[i];
+        \\            self.items[i] = self.items[self.items.len - 1];
+        \\            self.items[self.items.len - 1] = undefined;
+        \\            self.items.len -= 1;
+        \\            return val;
+        \\        }
+        \\    };
+        \\}
+    );
+    try testing.expectNoFire(check,
+        \\fn ends(s: []const u8) u16 {
+        \\    const head = s[0];
+        \\    return head + @as(u16, s[s.len - 1]);
+        \\}
+    );
+    try testing.expectNoFire(check,
+        \\fn mirror(s: []u8, i: usize) void {
+        \\    const slot = &s[i];
+        \\    slot.* = s[s.len - 1];
+        \\}
+    );
+}
+
+test "index-minus-one-without-zero-guard: element access that does not prove nonempty" {
+    // `s[i]` can be the sentinel when a sentinel slice is empty.
+    try testing.expectFires(check, R,
+        \\fn last(s: [:0]const u8, i: usize) u8 {
+        \\    const head = s[i];
+        \\    return head + s[s.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\const Name = [:0]const u8;
+        \\const Buffer = struct {
+        \\    const Self = @This();
+        \\    name: Name,
+        \\    fn last(self: Self, i: usize) u8 {
+        \\        const head = self.name[i];
+        \\        return head + self.name[self.name.len - 1];
+        \\    }
+        \\};
+    );
+    // The slice type is not visible.
+    try testing.expectFires(check, R,
+        \\fn last(s: anytype, i: usize) u8 {
+        \\    const head = s[i];
+        \\    return head + s[s.len - 1];
+        \\}
+    );
+    // The receiver is not the struct that declares the plain field.
+    try testing.expectFires(check, R,
+        \\const Buffer = struct {
+        \\    bytes: []u8,
+        \\    fn last(other: *Other, i: usize) u8 {
+        \\        const head = other.bytes[i];
+        \\        return head + other.bytes[other.bytes.len - 1];
+        \\    }
+        \\};
+    );
+    // Another slice, a slicing expression, a conditional access.
+    try testing.expectFires(check, R,
+        \\fn last(a: []u8, b: []u8, i: usize) u8 {
+        \\    const head = a[i];
+        \\    return head + b[b.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\fn last(s: []u8, i: usize) u8 {
+        \\    const head = s[0..i];
+        \\    return head.len + s[s.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\fn last(s: []u8, c: bool, i: usize) u8 {
+        \\    const head = if (c) s[i] else 0;
+        \\    return head + s[s.len - 1];
+        \\}
+    );
+    // Something between the access and the use.
+    try testing.expectFires(check, R,
+        \\const Buffer = struct {
+        \\    const Self = @This();
+        \\    bytes: []u8,
+        \\    fn last(self: *Self, i: usize) u8 {
+        \\        const head = self.bytes[i];
+        \\        self.bytes.len = 0;
+        \\        return head + self.bytes[self.bytes.len - 1];
+        \\    }
+        \\};
+    );
+    // Calls and blocks on either side can shrink the slice.
+    try testing.expectFires(check, R,
+        \\const Buffer = struct {
+        \\    const Self = @This();
+        \\    bytes: []u8,
+        \\    fn last(self: *Self, i: usize) u8 {
+        \\        self.bytes[i] = self.drain();
+        \\        return self.bytes[self.bytes.len - 1];
+        \\    }
+        \\};
+    );
+    try testing.expectFires(check, R,
+        \\const Buffer = struct {
+        \\    const Self = @This();
+        \\    bytes: []u8,
+        \\    fn last(self: *Self, i: usize) u8 {
+        \\        const head = self.bytes[i];
+        \\        return head + self.drain() + self.bytes[self.bytes.len - 1];
+        \\    }
+        \\};
+    );
+    try testing.expectFires(check, R,
+        \\const Buffer = struct {
+        \\    const Self = @This();
+        \\    bytes: []u8,
+        \\    fn last(self: *Self, i: usize) u8 {
+        \\        const head = self.bytes[i];
+        \\        return head + blk: {
+        \\            self.bytes.len = 0;
+        \\            break :blk self.bytes[self.bytes.len - 1];
+        \\        };
+        \\    }
+        \\};
+    );
+    // A loop or a `defer` reads the slice after it may have shrunk.
+    try testing.expectFires(check, R,
+        \\const Buffer = struct {
+        \\    const Self = @This();
+        \\    bytes: []u8,
+        \\    fn drain(self: *Self, i: usize, out: *u8) void {
+        \\        const head = self.bytes[i];
+        \\        while (head != 0) : (self.bytes.len -= 1) out.* = self.bytes[self.bytes.len - 1];
+        \\    }
+        \\};
+    );
+    try testing.expectFires(check, R,
+        \\const Buffer = struct {
+        \\    const Self = @This();
+        \\    bytes: []u8,
+        \\    fn drain(self: *Self, i: usize, out: *u8) void {
+        \\        const head = self.bytes[i];
+        \\        defer out.* = self.bytes[self.bytes.len - 1];
+        \\        self.bytes.len = head;
+        \\    }
+        \\};
+    );
+    // A builtin can write the length.
+    try testing.expectFires(check, R,
+        \\const Buffer = struct {
+        \\    const Self = @This();
+        \\    bytes: []u8,
+        \\    fn last(self: *Self, i: usize) usize {
+        \\        const head = self.bytes[i];
+        \\        return head + @atomicRmw(usize, &self.bytes.len, .Xchg, 0, .seq_cst) + self.bytes[self.bytes.len - 1];
+        \\    }
+        \\};
     );
 }
