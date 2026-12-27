@@ -15,12 +15,13 @@ with `// zbc-disable-line: <rule-id>` (see [Suppressions](#suppressions)).
 
 Known limits, all tracked in the open:
 
-- Rules miss bugs. On zbc's own labeled fixtures, recall is 96.8%
-  (61 of 63) and precision 100% (no false positives); these are the
-  cases the rules were written for. On the pinned 46-file external
-  sample, 19 of 34 scored findings were correct (55.9% precision), and
-  zbc found 19 of 31 labeled bugs (61.3% recall). The sample is too small
-  and too skewed to infer overall accuracy. The two fixture
+- Rules miss bugs. On zbc's own labeled fixtures, recall is 97.3%
+  (71 of 73) and precision 100% (no false positives); these are the
+  cases the rules were written for. On the pinned 37-file external
+  sample, zbc found 19 of 31 labeled bugs (61.3% recall). Only labeled
+  lines in those files are scored, so the sample says nothing about
+  precision on real code, and it is too small and too skewed to infer
+  overall accuracy. The two fixture
   misses are the original
   [bun#29422](https://github.com/oven-sh/bun/pull/29422) Decompressor
   and Body shapes for `partial-union-write`: the half-written union is

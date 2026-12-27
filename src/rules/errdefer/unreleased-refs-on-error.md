@@ -23,32 +23,28 @@ fallible-error path leaks, so the symptom shows up rarely and far
 from the cause — exactly the shape escape-analysis tools should
 catch.
 
-## Canonical example (hexops/mach sysgpu/vulkan.zig PipelineLayout.init)
+## Canonical example
 
 ```zig
-pub fn init(device: *Device, desc: *const sysgpu.PipelineLayout.Descriptor) !*PipelineLayout {
-    var group_layouts = try allocator.alloc(*BindGroupLayout, desc.bind_group_layout_count);
-    errdefer allocator.free(group_layouts);              // ← frees slice, not refs
+pub fn init(allocator: std.mem.Allocator, parts: []const *Part) !*Assembly {
+    const held = try allocator.alloc(*Part, parts.len);
+    errdefer allocator.free(held);              // ← frees slice, not refs
 
-    const set_layouts = try allocator.alloc(vk.DescriptorSetLayout, desc.bind_group_layout_count);
-    defer allocator.free(set_layouts);
-    for (0..desc.bind_group_layout_count) |i| {
-        const layout: *BindGroupLayout = @ptrCast(@alignCast(desc.bind_group_layouts.?[i]));
-        layout.manager.reference();                       // ← refcount ↑ (LEAK SITE)
-        group_layouts[i] = layout;
-        set_layouts[i] = layout.vk_layout;
+    for (parts, 0..) |part, i| {
+        part.manager.reference();               // ← refcount ↑ (LEAK SITE)
+        held[i] = part;
     }
 
-    const vk_layout = try vkd.createPipelineLayout(...);  // ← fallible: leak path 1
-    const layout = try allocator.create(PipelineLayout);  // ← fallible: leak path 2
+    const handle = try createHandle(held);      // ← fallible: leak path 1
+    const self = try allocator.create(Assembly); // ← fallible: leak path 2
     ...
 }
 ```
 
 If either of the post-loop `try` calls returns an error, the existing
-`errdefer allocator.free(group_layouts)` reclaims the slice's heap
-bytes but never releases the N BindGroupLayout references taken in
-the loop.  Each such error leaks N refs.
+`errdefer allocator.free(held)` reclaims the slice's heap bytes but
+never releases the references taken in the loop.  Each such error
+leaks N refs.
 
 ## Fix
 
@@ -57,19 +53,17 @@ Add a release-class errdefer registered immediately after the loop
 
 ```zig
 var taken: usize = 0;
-errdefer for (group_layouts[0..taken]) |l| l.manager.release();
-for (0..desc.bind_group_layout_count) |i| {
-    const layout = ...;
-    layout.manager.reference();
-    group_layouts[i] = layout;
-    set_layouts[i] = layout.vk_layout;
+errdefer for (held[0..taken]) |p| p.manager.release();
+for (parts, 0..) |part, i| {
+    part.manager.reference();
+    held[i] = part;
     taken += 1;
 }
-const vk_layout = try ...;
+const handle = try ...;
 ```
 
 The errdefer fires only on the error path; on success the references
-remain with the constructed pipeline layout, which takes them over.
+remain with the constructed object, which takes them over.
 
 ## Why the detector is precise
 

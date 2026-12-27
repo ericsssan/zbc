@@ -110,10 +110,10 @@ pub fn check(
             // nested type whose ENCLOSING type has a cleanup
             // method, the parent owns the entries.  Common Bun
             // pattern:
-            //     pub const FSWatchTask = struct {
+            //     pub const WatchTask = struct {
             //         entries: [8]Entry = undefined,
             //         pub const Entry = struct { event: Event, ... };
-            //         pub fn deinit(this: *FSWatchTask) void { this.cleanEntries(); ... }
+            //         pub fn deinit(this: *WatchTask) void { this.cleanEntries(); ... }
             //     };
             if (outerIsNestedInsideCleanupType(model, outer)) continue;
             const inner_ti = mq.resolveFieldTypeScoped(tree, model, outer, f) orelse continue;

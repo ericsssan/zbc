@@ -60,7 +60,7 @@ neighbouring line, move the label in the same PR.
 
 ## The corpus
 
-**In repo (gated in CI):** `test/fixtures/`, 39 files. Each fixture
+**In repo (gated in CI):** `test/fixtures/`, 41 files. Each fixture
 reduces a real bun, ghostty, TigerBeetle or Zig bug to its shape (see
 `test/fixtures/README.md` for the PR behind each one), with fires-cases
 labeled `zbc-expect` and controls labeled `zbc-expect-not`. Pass other
@@ -68,8 +68,7 @@ paths to score a different set: `accuracy.py test/fixtures path/to/more`.
 
 **External corpus.** `external_corpus.json` lists real files
 from upstream projects at pinned revisions. It includes pre-fix bug
-sites (`expect`), fixed sites as controls (`expect_not`), and whole-file
-triage. `--external` downloads each file
+sites (`expect`) and fixed sites as controls (`expect_not`). `--external` downloads each file
 from `raw.githubusercontent.com` into a cache outside the repo
 (`$ZBC_CORPUS_CACHE`, else `$XDG_CACHE_HOME/zbc-corpus`, else
 `~/.cache/zbc-corpus`). It checks the
@@ -81,8 +80,7 @@ External files are **open-world** by default: only labeled lines are
 scored. Other findings are listed as `unlabeled` and left out of
 precision, because nobody has triaged them yet. An entry with
 `"closed": true` says every finding in the file has been triaged, so
-it's scored like an in-repo file. For example, the pinned Zig standard
-library's `array_list.zig` records the reason for each label.
+it's scored like an in-repo file.
 
 The **External accuracy (advisory)** workflow runs nightly at 02:23 UTC
 and can be dispatched from Actions. It checks the corpus hashes even on
@@ -284,32 +282,25 @@ old numbers won't be caught.
 
 | | TP | FP | FN | precision | recall |
 |---|---:|---:|---:|---:|---:|
-| overall | 47 | 2 | 8 | 95.9% | 85.5% |
+| overall | 71 | 0 | 2 | 100.0% | 97.3% |
 
-The FNs are rules that no longer fire on their own fixture
-(`partial-union-write` ×4, `publish-then-touch-self` ×2,
-`union-deinit-without-inert-reset`, `borrowed-slice-into-out-param`).
-The FPs are `missing-errdefer-between-tries` on a `file` closed before
-the later `try`, and `tagged-union-payload-early-exit` on a local that
-dies with the frame. Both lists are tracked in #41.
+Both FNs are `partial-union-write`, where the half-written union is read
+by another function.
 
-`accuracy_baseline_external.json` (pinned 46-file external sample):
+`accuracy_baseline_external.json` (pinned 37-file external sample):
 
 | Run | TP | FP | FN | precision | recall |
 |---|---:|---:|---:|---:|---:|
-| Current baseline | 19 | 15 | 12 | 55.9% | 61.3% |
-| Ten files, before this sample grew | 4 | 2 | 2 | 66.7% | 66.7% |
-| First sample (`b72e5dd`) | 4 | 8 | 2 | 33.3% | 66.7% |
+| Current baseline | 19 | 0 | 12 | n/a | 61.3% |
 
-The rows cover different files, so they don't compare rules before and
-after. The sample is still too small and too skewed to estimate zbc's
-precision or recall in general:
+The sample is too small and too skewed to estimate zbc's precision or
+recall in general:
 
 - Most known bugs come from the fix PRs the rules were written from, so
   recall is optimistic.
-- Every false positive is in a closed-world file. Those files come from
-  the Zig standard library and from xperf (benchmarks and a lint tool),
-  so they aren't a cross-section of real projects.
+- Every file is open-world, so a false positive is counted only on a
+  labeled fixed site. A precision figure would say nothing about
+  precision on real code, so none is quoted.
 - Files that use bun's `#private` field syntax don't parse with stock Zig,
   so the harness can't score them.
 

@@ -127,7 +127,7 @@ fn checkFn(
             // value doesn't need cleanup regardless of what the
             // RHS' fromJS / fromXxx returns.  This catches cases
             // where parsed.type_name resolves to a generic
-            // namespace like `bun.SignalCode` (we'd see "SignalCode"
+            // namespace like `ns.ExitKind` (we'd see "ExitKind"
             // as the RHS type; cross-file means we can't refute).
             if (typeAnnotationLacksDeinit(tree, b, model)) continue;
             // Switch-scrutinee shape skip: when the binding is
@@ -135,7 +135,7 @@ fn checkFn(
             // ..., .<tag> => ..., }` with payload-less arms, the
             // value is an enum tag — no cleanup needed.  Catches
             // cross-file enum types whose declaration we can't
-            // see (`bun.SignalCode`, `types.Tag`).
+            // see (`ns.ExitKind`, `types.Tag`).
             if (consumedAsEnumSwitch(tree, tags, b, last)) continue;
             // ZLS fallback: ask ZLS for the binding's RHS type.
             // When the RHS is `<ns>.<Type>.fromJS(...)` and `<ns>`
@@ -414,7 +414,7 @@ fn typeAnnotationLacksDeinit(
         return !model.typeHasMethod(last_id, "deinit");
     }
     // Common Bun naming conventions for non-owned scalar types:
-    // `SignalCode` / `ErrorCode` / `<X>Code`, `FileFD`, `<X>Id`.
+    // `ErrorCode` / `<X>Code`, `<X>Id`.
     // Conservative — only trip on suffixes that strongly imply
     // an enum/int alias, not a heap-owning struct.
     if (std.mem.endsWith(u8, last_id, "Code")) return true;

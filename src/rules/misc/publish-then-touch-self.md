@@ -13,7 +13,7 @@ Concurrent dispatch is identified by:
   `cross_thread`, `concurrent`, `dispatcher`, `scheduler`,
   `work_pool` / `workPool` / `thread_pool` / `threadPool`, OR
   any compound identifier containing `"queue"` (e.g. `task_queue`,
-  `patch_task_queue`, `async_network_task_queue`) or ending in
+  `ready_job_queue`) or ending in
   `_pool` / `Pool`.
 
 A **deferred use** that appears before the publish in source text is
@@ -21,16 +21,16 @@ also flagged — `defer this.X` fires at function exit, which is AFTER
 the publish, making it an equivalent hazard:
 
 ```zig
-// BUGGY — the deferred wake fires AFTER push:
-pub fn notify(this: *Task) void {
-    defer this.manager.wake();                     // ← fires at fn exit
-    this.manager.patch_task_queue.push(this);      // ← publish
+// BUGGY — the deferred flush fires AFTER push:
+pub fn finish(this: *Job) void {
+    defer this.log.flush();            // ← fires at fn exit
+    this.ctx.task_queue.push(this);    // ← publish
 }
-// Fix: hoist manager before publish, use local in defer
-pub fn notify(this: *Task) void {
-    const mgr = this.manager;
-    this.manager.patch_task_queue.push(this);
-    mgr.wake();
+// Fix: hoist the field before publish, use the local afterwards
+pub fn finish(this: *Job) void {
+    const log = this.log;
+    defer log.flush();
+    this.ctx.task_queue.push(this);
 }
 ```
 

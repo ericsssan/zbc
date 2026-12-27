@@ -142,8 +142,8 @@ fn checkStruct(
     //      but doesn't touch this receiver → suppress.  The author
     //      has demonstrated cleanup-awareness; receivers they
     //      didn't touch are intentionally persistent (e.g.,
-    //      IncrementalGraph.reset clears current-chunk state but
-    //      intentionally leaves graph state alone).
+    //      a reset that clears per-batch state but intentionally
+    //      leaves long-lived state alone).
     //  (3) Cross-fn analysis — only run when reset is a MINIMAL
     //      reset (no cleanups at all).  If a non-lifecycle method
     //      re-acquires the receiver → per-cycle leak (fire).  If
@@ -343,7 +343,7 @@ test "reset-skips: deinit releases pool, reset doesn't, AND per-cycle acquire el
 }
 
 test "reset-skips: partial-clear (reset does some cleanup) suppresses non-touched receivers" {
-    // Real-world IncrementalGraph pattern — reset clears only the
+    // Partial-clear pattern — reset clears only the
     // current-chunk state (intentionally) while deinit tears down
     // the entire graph including persistent fields.  The presence
     // of ANY cleanup in reset signals the author was aware; the

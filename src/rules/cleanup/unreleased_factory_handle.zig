@@ -4,11 +4,10 @@
 //! without `defer <X>.release()` AND the handle isn't transferred
 //! out of the fn (no `return <X>;` and no `<self>.<field> = <X>;`).
 //!
-//! Real-world: hexops/mach commits `ca08255e` and `3d4888f4` —
-//! `device.createShaderModule()`, `getQueue()`, etc. each return
-//! a fresh ref that the caller must release.  Examples that use
-//! the handle transiently (as input to another create call) leak
-//! one ref each invocation.
+//! Typical shape: `device.createShaderModule()`, `getQueue()`, etc.
+//! each return a fresh ref that the caller must release.  Code that
+//! uses the handle transiently (as input to another create call)
+//! leaks one ref each invocation.
 //!
 //! Distinct from `unreleased-refs-on-error` which catches
 //! `manager.reference()` increments on a loop without paired

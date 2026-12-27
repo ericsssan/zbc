@@ -1,69 +1,69 @@
-// hexops/mach sysgpu/vulkan.zig PipelineLayout.init class — a loop
+// unreleased-refs-on-error — a loop
 // body acquires refcounted references via `<obj>.<addref>()` and a
 // later `try` runs with no `errdefer` containing a release-class
 // cleanup.  On the try's error path every reference leaks.
 
 const std = @import("std");
 
-const BindGroupLayout = struct {
+const Part = struct {
     manager: Manager = .{},
-    vk_layout: u32 = 0,
+    handle: u32 = 0,
     pub const Manager = struct {
         pub fn reference(_: *Manager) void {}
         pub fn release(_: *Manager) void {}
     };
 };
 
-const PipelineLayout = struct {
-    group_layouts: []*BindGroupLayout,
+const Assembly = struct {
+    held: []*Part,
 };
 
 const Descriptor = struct {
-    bind_group_layouts: ?[*]*BindGroupLayout,
-    bind_group_layout_count: usize,
+    parts: ?[*]*Part,
+    part_count: usize,
 };
 
-fn createPipelineLayoutFallible() !u32 {
+fn createHandleFallible() !u32 {
     return 0;
 }
 
 // Bug — should fire on `.reference()` call inside the loop.
-pub fn initBuggy(allocator: std.mem.Allocator, desc: *const Descriptor) !*PipelineLayout {
-    var group_layouts = try allocator.alloc(*BindGroupLayout, desc.bind_group_layout_count);
-    errdefer allocator.free(group_layouts);
+pub fn initBuggy(allocator: std.mem.Allocator, desc: *const Descriptor) !*Assembly {
+    var held = try allocator.alloc(*Part, desc.part_count);
+    errdefer allocator.free(held);
 
-    for (0..desc.bind_group_layout_count) |i| {
-        const layout: *BindGroupLayout = desc.bind_group_layouts.?[i];
-        layout.manager.reference(); // zbc-expect: unreleased-refs-on-error
-        group_layouts[i] = layout;
+    for (0..desc.part_count) |i| {
+        const part: *Part = desc.parts.?[i];
+        part.manager.reference(); // zbc-expect: unreleased-refs-on-error
+        held[i] = part;
     }
 
-    const vk_layout = try createPipelineLayoutFallible();
-    _ = vk_layout;
-    const out = try allocator.create(PipelineLayout);
-    out.* = .{ .group_layouts = group_layouts };
+    const handle = try createHandleFallible();
+    _ = handle;
+    const out = try allocator.create(Assembly);
+    out.* = .{ .held = held };
     return out;
 }
 
 // Control 1 — `errdefer …release()` registered.  Should NOT fire.
-pub fn initFixed(allocator: std.mem.Allocator, desc: *const Descriptor) !*PipelineLayout {
-    var group_layouts = try allocator.alloc(*BindGroupLayout, desc.bind_group_layout_count);
-    errdefer allocator.free(group_layouts);
+pub fn initFixed(allocator: std.mem.Allocator, desc: *const Descriptor) !*Assembly {
+    var held = try allocator.alloc(*Part, desc.part_count);
+    errdefer allocator.free(held);
 
     var taken: usize = 0;
-    errdefer for (group_layouts[0..taken]) |l| l.manager.release();
+    errdefer for (held[0..taken]) |l| l.manager.release();
 
-    for (0..desc.bind_group_layout_count) |i| {
-        const layout: *BindGroupLayout = desc.bind_group_layouts.?[i];
-        layout.manager.reference(); // zbc-expect-not: unreleased-refs-on-error
-        group_layouts[i] = layout;
+    for (0..desc.part_count) |i| {
+        const part: *Part = desc.parts.?[i];
+        part.manager.reference(); // zbc-expect-not: unreleased-refs-on-error
+        held[i] = part;
         taken += 1;
     }
 
-    const vk_layout = try createPipelineLayoutFallible();
-    _ = vk_layout;
-    const out = try allocator.create(PipelineLayout);
-    out.* = .{ .group_layouts = group_layouts };
+    const handle = try createHandleFallible();
+    _ = handle;
+    const out = try allocator.create(Assembly);
+    out.* = .{ .held = held };
     return out;
 }
 
@@ -71,17 +71,17 @@ pub fn initFixed(allocator: std.mem.Allocator, desc: *const Descriptor) !*Pipeli
 // path that would leak the refs).
 pub fn initNoTry(allocator: std.mem.Allocator, desc: *const Descriptor) !void {
     _ = allocator;
-    for (0..desc.bind_group_layout_count) |i| {
-        const layout: *BindGroupLayout = desc.bind_group_layouts.?[i];
-        layout.manager.reference(); // zbc-expect-not: unreleased-refs-on-error
+    for (0..desc.part_count) |i| {
+        const part: *Part = desc.parts.?[i];
+        part.manager.reference(); // zbc-expect-not: unreleased-refs-on-error
     }
 }
 
 // Control 3 — fn doesn't return an error union (no `try` at all).
 // Should NOT fire.
 pub fn initInfallible(desc: *const Descriptor) void {
-    for (0..desc.bind_group_layout_count) |i| {
-        const layout: *BindGroupLayout = desc.bind_group_layouts.?[i];
-        layout.manager.reference(); // zbc-expect-not: unreleased-refs-on-error
+    for (0..desc.part_count) |i| {
+        const part: *Part = desc.parts.?[i];
+        part.manager.reference(); // zbc-expect-not: unreleased-refs-on-error
     }
 }

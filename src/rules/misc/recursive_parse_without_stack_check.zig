@@ -104,15 +104,14 @@ fn checkFn(
     // finite, developer-controlled data structure (a module/import graph),
     // not attacker-controlled syntactic nesting.  Each node is visited once,
     // so the traversal terminates; this is bounded the same way a stack guard
-    // bounds it.  bun's LinkerGraph.visit / bundle_v2 graph walkers use this.
+    // bounds it.
     if (hasVisitedSetGuard(tags, tree, first, last)) return;
 
     // Step 5c (suppression): a recursion-depth guard idiom.  The body references
     // a `recursion`-named token — a guard method (`self.enterRecursion()` /
     // `leaveRecursion()`) or an inline depth cap (`if (self.recursion_depth >=
     // max_recursion_depth) return error.ParseError;`).  Either way the
-    // self-recursion is bounded by a depth counter.  (es-parser's enter/leave-
-    // Recursion chokepoint, cap 400.)
+    // self-recursion is bounded by a depth counter.
     if (hasRecursionGuardToken(tags, tree, first, last)) return;
 
     try report(gpa, problems, tree, rec_tok, fn_name);

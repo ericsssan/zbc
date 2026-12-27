@@ -4,10 +4,8 @@
 //! cleanup.  On the try's error path every reference taken leaks.
 //!
 //! Two real-world shapes:
-//!  - Loop shape (hexops/mach `sysgpu/vulkan.zig:1887` —
-//!    `PipelineLayout.init`): `for (...) |layout| layout.manager
-//!    .reference();` then `try vkd.createPipelineLayout(...);` —
-//!    N BindGroupLayout refs leak per error.
+//!  - Loop shape: `for (parts) |part| part.manager.reference();`
+//!    then `try createAssembly(...);` — N refs leak per error.
 //!  - Single-addref shape (oven-sh/bun#29329, #29900, #29901,
 //!    #29907 — pendingActivityRef family): `this.pendingActivityRef();`
 //!    then `try doSomething();` — single ref leaks per error.
@@ -186,19 +184,19 @@ test "unreleased-refs-on-error: loop with .reference() then try without errdefer
     const gpa = std.testing.allocator;
     var problems = try testing.runRule(gpa, check,
         \\const std = @import("std");
-        \\const BindGroupLayout = struct {
+        \\const Part = struct {
         \\    manager: Manager = .{},
         \\    pub const Manager = struct {
         \\        pub fn reference(_: *Manager) void {}
         \\        pub fn release(_: *Manager) void {}
         \\    };
         \\};
-        \\pub fn init(allocator: std.mem.Allocator, layouts: []*BindGroupLayout) !*u8 {
-        \\    const group_layouts = try allocator.alloc(*BindGroupLayout, layouts.len);
-        \\    errdefer allocator.free(group_layouts);
-        \\    for (layouts, 0..) |layout, i| {
-        \\        layout.manager.reference();
-        \\        group_layouts[i] = layout;
+        \\pub fn init(allocator: std.mem.Allocator, parts: []*Part) !*u8 {
+        \\    const held = try allocator.alloc(*Part, parts.len);
+        \\    errdefer allocator.free(held);
+        \\    for (parts, 0..) |part, i| {
+        \\        part.manager.reference();
+        \\        held[i] = part;
         \\    }
         \\    const out = try allocator.create(u8);
         \\    return out;
@@ -214,21 +212,21 @@ test "unreleased-refs-on-error: with errdefer .release() loop is OK" {
     const gpa = std.testing.allocator;
     var problems = try testing.runRule(gpa, check,
         \\const std = @import("std");
-        \\const BindGroupLayout = struct {
+        \\const Part = struct {
         \\    manager: Manager = .{},
         \\    pub const Manager = struct {
         \\        pub fn reference(_: *Manager) void {}
         \\        pub fn release(_: *Manager) void {}
         \\    };
         \\};
-        \\pub fn init(allocator: std.mem.Allocator, layouts: []*BindGroupLayout) !*u8 {
-        \\    const group_layouts = try allocator.alloc(*BindGroupLayout, layouts.len);
-        \\    errdefer allocator.free(group_layouts);
+        \\pub fn init(allocator: std.mem.Allocator, parts: []*Part) !*u8 {
+        \\    const held = try allocator.alloc(*Part, parts.len);
+        \\    errdefer allocator.free(held);
         \\    var taken: usize = 0;
-        \\    errdefer for (group_layouts[0..taken]) |l| l.manager.release();
-        \\    for (layouts, 0..) |layout, i| {
-        \\        layout.manager.reference();
-        \\        group_layouts[i] = layout;
+        \\    errdefer for (held[0..taken]) |l| l.manager.release();
+        \\    for (parts, 0..) |part, i| {
+        \\        part.manager.reference();
+        \\        held[i] = part;
         \\        taken += 1;
         \\    }
         \\    const out = try allocator.create(u8);

@@ -253,7 +253,7 @@ test "impossible-range-and: dot-len upper bound does not fire" {
 test "impossible-range-and: literal-left + named-max still fires" {
     try testing.expectFires(check, R,
         \\fn validate(id: i64) bool {
-        \\    return id < 0 and id > MAX_STREAM_ID;
+        \\    return id < 0 and id > MAX_ID;
         \\}
         \\
     );

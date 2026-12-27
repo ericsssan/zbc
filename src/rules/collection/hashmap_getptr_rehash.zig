@@ -358,7 +358,7 @@ test "hashmap-getptr-rehash: ensureCapacity is NOT in the mutate list (deliberat
 }
 
 test "hashmap-getptr-rehash: mutate inside catch block (diverges) is skipped" {
-    // Real-world FP shape from bun/src/md/helpers.zig — the
+    // FP shape: the
     // `removeByPtr` is inside a `catch { ... return ...; }` so the
     // subsequent `gop.value_ptr.* = ...` is only reached on the
     // SUCCESS path of the preceding op, where no mutate happened.
@@ -383,11 +383,9 @@ test "hashmap-getptr-rehash: mutate inside catch block (diverges) is skipped" {
 }
 
 test "hashmap-getptr-rehash: use of same-name identifier in a SIBLING scope doesn't fire" {
-    // Real-world FP shape from tigerbeetle/src/aof.zig — `const
-    // entry = entries_by_parent.getPtr(...)` is scoped to the while
-    // loop body; line 758 mutates the same map; then OUTSIDE that
-    // while loop, an unrelated `while ... |entry|` loop binds a
-    // different `entry`.  The detector must stop scanning at the
+    // FP shape: a `getPtr` borrow is scoped to a while loop body that
+    // mutates the same map, and after that loop an unrelated capture
+    // reuses the name.  The detector must stop scanning at the
     // binding's enclosing `}` to avoid connecting the borrow to the
     // shadowed loop capture.
     const gpa = std.testing.allocator;
@@ -411,8 +409,7 @@ test "hashmap-getptr-rehash: use of same-name identifier in a SIBLING scope does
 }
 
 test "hashmap-getptr-rehash: mutate inside errdefer (deferred) is skipped" {
-    // Real-world FP shape from
-    // ghostty/src/terminal/tmux/viewer.zig:1145 — the `swapRemove`
+    // FP shape: the `remove`
     // is registered via `errdefer`, so it doesn't execute at this
     // lexical point.  The use of `gop.value_ptr.*` happens on the
     // success path before any errdefer fires.

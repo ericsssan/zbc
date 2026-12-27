@@ -893,7 +893,7 @@ test "stack_escape: composite — return .{ .s = local_array[0..] } is flagged" 
 test "stack_escape: composite with &local.* (period_asterisk token) is NOT flagged" {
     // `.*` is the single `period_asterisk` token in Zig's tokens.
     // `&new.*` must be treated as a field-chain borrow (into caller
-    // storage), not a bare `&local` stack borrow — fixing osc.zig:463 FP.
+    // storage), not a bare `&local` stack borrow.
     const gpa = std.testing.allocator;
     var problems = try analyze(gpa,
         \\const Backing = struct { x: u32 = 0 };
@@ -2042,7 +2042,7 @@ test "arena_escape: object-owns-its-own-arena pattern NOT flagged (ptr.* = .{ .a
 test "use_undefined: &@field(undefined_struct, name) is address-of, not a read — no FP" {
     // Taking the address of a sub-field through @field does not read the
     // value: `&@field(s, "f")` computes a pointer into s without
-    // observing any bits.  This is the pattern tigerbeetle uses for
+    // observing any bits.  This is a common pattern for
     // partial-init errdefer guards and initialisation loops.
     const gpa = std.testing.allocator;
     var problems = try analyze(gpa,

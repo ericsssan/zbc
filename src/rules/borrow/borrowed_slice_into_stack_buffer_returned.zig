@@ -429,7 +429,7 @@ test "summary: allocating callee (returns owned/heap) does not fire" {
 }
 
 test "summary: borrowed value COPIED through an allocating call before return does not fire" {
-    // The resourcesdir.zig shape: `v` borrows the stack buffer, but is passed
+    // `v` borrows the stack buffer, but is passed
     // through `join(alloc, ...)` which copies it into a fresh allocation, so the
     // returned value does not alias the dead buffer.
     try testing.expectNoFire(check,

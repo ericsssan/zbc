@@ -70,7 +70,5 @@ builds turn it into a clearer panic).
 
 ## Real-world
 
-Common in large Zig codebases as a development scaffold.  Bun
-ships ~30 TODO panics on its main branch; tigerbeetle has none
-(strict project conventions).  CI rarely covers every panic-
+Common in large Zig codebases as a development scaffold.  CI rarely covers every panic-
 reachable branch — many escape into release builds.

@@ -201,11 +201,10 @@ pub const Invariant = enum {
     /// refcounted references, and the enclosing fn has a later `try`
     /// with no `errdefer` containing a release-class method call
     /// (`release` / `deref` / `unref` / `removeRef`).  On the try's
-    /// error path the references taken in the loop leak.  Catches
-    /// the `hexops/mach` sysgpu/vulkan.zig PipelineLayout.init class:
-    /// `for (...) |bgl| bgl.manager.reference();` then `try
-    /// vkd.createPipelineLayout(...);` — no errdefer releases the
-    /// references on vulkan-create failure.
+    /// error path the references taken in the loop leak.  Example:
+    /// `for (parts) |part| part.manager.reference();` then `try
+    /// createAssembly(...);` — no errdefer releases the references
+    /// when the create fails.
     unreleased_refs_on_error,
     /// `const <X> = <map>.getPtr(...);` (or `getOrPut`,
     /// `getOrPutValue`, `getOrPutAssumeCapacity`,
@@ -352,8 +351,7 @@ pub const Invariant = enum {
     /// <device>.<create-method>(...)` returns a refcounted handle
     /// with initial refcount=1, but the fn body has no `defer
     /// <X>.release()` AND the handle isn't returned or stored as
-    /// a struct field.  One ref leaks per call.  Catches hexops/mach
-    /// examples (custom-renderer, glyphs/App.zig).  Distinct from
+    /// a struct field.  One ref leaks per call.  Distinct from
     /// `unreleased-refs-on-error` which is about loop-side addref
     /// without paired release.
     unreleased_factory_handle,

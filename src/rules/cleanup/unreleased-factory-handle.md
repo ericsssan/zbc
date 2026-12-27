@@ -26,7 +26,7 @@ Distinct from [`unreleased-refs-on-error`](unreleased-refs-on-error.md):
 - This rule catches HAPPY-path `device.create*()` returns
   without paired `defer release`.
 
-## Canonical bug (hexops/mach example)
+## Canonical bug
 
 ```zig
 pub fn setupPipeline(device: *gpu.Device) void {

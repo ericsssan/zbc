@@ -101,7 +101,7 @@ fn isDestructorName(name: []const u8) bool {
         std.mem.startsWith(u8, name, "take") or
         std.mem.startsWith(u8, name, "consume") or
         std.mem.startsWith(u8, name, "into") or
-        // Prefix match for `free*` catches `freeAndClear`, `freeAll`,
+        // Prefix match for `free*` catches `freeItems`, `freeAll`,
         // `freeBuffers`, etc.
         std.mem.startsWith(u8, name, "free") or
         std.mem.eql(u8, name, "close")) return true;
@@ -454,8 +454,8 @@ test "free-without-null-then-check: take* fn name is treated as consumer (skippe
 }
 
 test "free-without-null-then-check: non-allocator receiver doesn't fire" {
-    // `link.free(self.page.?)` — `link` is the freed object (a
-    // PageEntry); `self.page` is just the allocator arg.  The
+    // `link.free(self.page.?)` — `link` is the object doing the
+    // freeing; `self.page` is just the allocator arg.  The
     // receiver name `link` isn't allocator-ish, so skip.
     const gpa = std.testing.allocator;
     var problems = try testing.runRule(gpa, check,

@@ -586,7 +586,7 @@ test "asymmetric-field-free: bare slice siblings (`[]const u8`) — OK" {
 }
 
 test "asymmetric-field-free: arena-backed type — partial finalize does NOT fire" {
-    // Mirrors the ghostty Config pattern: struct has an ArenaAllocator
+    // The struct has an ArenaAllocator
     // field; deinit drops the whole arena; finalize only touches some
     // ?Command siblings — not a bug, the arena frees the rest.
     const gpa = std.testing.allocator;

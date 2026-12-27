@@ -111,6 +111,6 @@
     "tagged-union-retag-with-old-payload-read\ttest/fixtures/tagged_union_retag_with_old_payload_read.zig\t20\t50",
     "union-deinit-without-inert-reset\ttest/fixtures/union_deinit_without_inert_reset.zig\t24\t14",
     "unreleased-factory-handle\ttest/fixtures/unreleased_factory_handle.zig\t18\t11",
-    "unreleased-refs-on-error\ttest/fixtures/unreleased_refs_on_error.zig\t37\t24"
+    "unreleased-refs-on-error\ttest/fixtures/unreleased_refs_on_error.zig\t37\t22"
   ]
 }

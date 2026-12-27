@@ -3300,9 +3300,9 @@ test "index-minus-one-without-zero-guard: while cond without zero-guard still fi
     );
 }
 
-// ── Dominating assert / early-exit guards (#47, from lbb00/xperf) ─────────
+// ── Dominating assert / early-exit guards (#47) ─────────
 
-test "index-minus-one-without-zero-guard: std.debug.assert(x >= 2) then x -= 1 suppresses (xperf)" {
+test "index-minus-one-without-zero-guard: std.debug.assert(x >= 2) then x -= 1 suppresses" {
     try testing.expectNoFire(check,
         \\fn f(stack: []i64, sp_in: usize) void {
         \\    var sp = sp_in;

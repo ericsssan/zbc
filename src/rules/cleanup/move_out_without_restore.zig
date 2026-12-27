@@ -8,9 +8,7 @@
 //!
 //! Real-world: ziglang/zig#24452 — `Io.Writer.Allocating.toOwnedSlice*()`
 //! fixed exactly this shape (added missing `defer a.setArrayList(list)`).
-//! The same shape recurs across the std as
-//! `defer self.* = aw.toArrayList()` pairs (array_list.zig:1037,
-//! AstGen.zig:11322, Builder.zig:9091, ZonGen.zig:476,574).
+//! The correct form is the `defer self.* = aw.toArrayList()` pair.
 
 const std = @import("std");
 const Ast = std.zig.Ast;

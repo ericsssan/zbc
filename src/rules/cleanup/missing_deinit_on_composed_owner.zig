@@ -149,8 +149,8 @@ pub fn check(
             // the field, the value is owned by the caller and only
             // BORROWED into the struct.  The outer's deinit
             // legitimately leaves cleanup to the caller.  Common
-            // in Bun's container types (e.g. `Entry.promise: Promise`
-            // initialised from `create(allocator, command, promise)`).
+            // in Bun's container types (e.g. `Entry.handle: Handle`
+            // initialised from `create(allocator, handle)`).
             if (fieldIsCallerSupplied(tree, outer, field.name)) continue;
 
             // File-as-struct borrow skip: when the field's type IS the
@@ -568,8 +568,7 @@ test "optional field unwrap with mismatched capture cleanup still recognized" {
 }
 
 test "embedded-view: @fieldParentPtr in non-cleanup helper suppresses — no fire" {
-    // Mimics the js_valkey.zig pattern: SubscriptionCtx is embedded in
-    // JSValkeyClient and navigates back via @fieldParentPtr in its `parent()`
+    // `Ctx` is embedded in `Client` and navigates back via @fieldParentPtr in its `parent()`
     // helper method.  The outer's deinit legitimately doesn't call the inner's
     // deinit because the inner is a view that manages its own lifecycle.
     try testing.expectNoFire(check,
