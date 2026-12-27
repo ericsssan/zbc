@@ -2199,7 +2199,7 @@ const Builder = struct {
             // return `*T` in Zig idioms (`@ptrCast`, tagged-union
             // `.as(Ty)`, `@fieldParentPtr`-wrapping helpers).
             // Suppresses stack-escape FPs on `&casted.<field>`
-            // shapes (interpreter.zig:1552 etc.).
+            // shapes.
             if (!is_pointer and init_kind == .unknown) {
                 if (init_opt) |init| {
                     if (initCallNameIsPointerReturning(tree, init)) is_pointer = true;

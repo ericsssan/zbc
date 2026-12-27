@@ -430,6 +430,6 @@
     "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_switch_pointer_capture.zig:72": "4ec3abfbf647",
     "union-deinit-without-inert-reset\ttest/fixtures/union_deinit_without_inert_reset.zig:24": "cd963bb47b97",
     "unreleased-factory-handle\ttest/fixtures/unreleased_factory_handle.zig:18": "a59b7761a2e2",
-    "unreleased-refs-on-error\ttest/fixtures/unreleased_refs_on_error.zig:37": "6402d19107c7"
+    "unreleased-refs-on-error\ttest/fixtures/unreleased_refs_on_error.zig:37": "60e2c5afb2b3"
   }
 }

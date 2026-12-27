@@ -2,26 +2,19 @@
   "corpus": [
     "tools/metrics/external_corpus.json"
   ],
-  "files": 46,
+  "files": 37,
   "labels": {
     "expect": 31,
-    "expect_not": 52
+    "expect_not": 25
   },
   "overall": {
     "tp": 19,
-    "fp": 15,
+    "fp": 0,
     "fn": 12,
-    "precision": 0.5588,
+    "precision": 1.0,
     "recall": 0.6129
   },
   "rules": {
-    "array-maxint-off-by-one": {
-      "tp": 0,
-      "fp": 2,
-      "fn": 0,
-      "precision": 0.0,
-      "recall": null
-    },
     "asymmetric-field-free": {
       "tp": 1,
       "fp": 0,
@@ -92,13 +85,6 @@
       "precision": null,
       "recall": 0.0
     },
-    "index-minus-one-without-zero-guard": {
-      "tp": 0,
-      "fp": 12,
-      "fn": 0,
-      "precision": 0.0,
-      "recall": null
-    },
     "missing-errdefer-between-tries": {
       "tp": 4,
       "fp": 0,
@@ -133,13 +119,6 @@
       "fn": 0,
       "precision": 1.0,
       "recall": 1.0
-    },
-    "return-borrowed-payload": {
-      "tp": 0,
-      "fp": 1,
-      "fn": 0,
-      "precision": 0.0,
-      "recall": null
     },
     "sentinel-strip-free-size-mismatch": {
       "tp": 1,

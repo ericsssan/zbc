@@ -1042,9 +1042,8 @@ test "*@This() pointer param resolves field type via containing struct" {
 }
 
 test "self-recursive fn: param only in recursive return — does NOT fire" {
-    // Mirrors the ghostty/bun pattern where a fn like `transpileSourceCode`
-    // tail-recurses passing `referrer` along:
-    //   `return transpileSourceCode(... referrer ...)`
+    // A fn tail-recurses passing `referrer` along:
+    //   `return transpile(... referrer ...)`
     // The non-recursive returns don't embed `referrer` in the result.
     // `result_independent_of_args` used to return false because it saw
     // `referrer` in the recursive-return expression; now self-recursive

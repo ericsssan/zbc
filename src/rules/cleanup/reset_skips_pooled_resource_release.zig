@@ -343,7 +343,7 @@ test "reset-skips: deinit releases pool, reset doesn't, AND per-cycle acquire el
 }
 
 test "reset-skips: partial-clear (reset does some cleanup) suppresses non-touched receivers" {
-    // Real-world IncrementalGraph pattern — reset clears only the
+    // Partial-clear pattern — reset clears only the
     // current-chunk state (intentionally) while deinit tears down
     // the entire graph including persistent fields.  The presence
     // of ANY cleanup in reset signals the author was aware; the

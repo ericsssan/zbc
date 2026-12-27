@@ -80,7 +80,7 @@ fn checkBody(
             // SEMANTIC: suppress when `.int()` returns an integer NARROWER than
             // `c_int` (32-bit).  The bug is `c_int` hiding a 64-bit `ssize_t`;
             // a `.int()` returning u4/u8/u16 is a packed-flags accessor (e.g.
-            // ghostty `CsiUMods.int()`→u4), not the libuv truncation.  `c_int`
+            // one returning u4), not the libuv truncation.  `c_int`
             // is a simple_type → intInfoOfExpr returns null → still fires.
             if (!intReturnNarrowerThanCInt(cache, t + 2, t + 6))
                 try report(gpa, problems, tree, t, t + 7);

@@ -101,24 +101,6 @@
       ]
     },
     {
-      "repo": "ziglang/zig",
-      "rev": "dba1bf935390ddb0184a4dc72245454de6c06fd2",
-      "path": "lib/std/array_list.zig",
-      "sha256": "40d8876b0d31c6a5f2d964982d99b4e9d77492979b69ec84e4cbb2a9141eb113",
-      "license": "MIT",
-      "closed": true,
-      "expect_not": [
-        {"rule": "index-minus-one-without-zero-guard", "line": 283, "note": "swapRemove requires a valid index and has already read items[i], so the list is nonempty"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 284, "note": "swapRemove clears the old last slot before decrementing length; the valid-index precondition still holds"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 472, "note": "addOneAssumeCapacity increments length after checking capacity, so the new length is positive"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 547, "note": "getLast has a documented nonempty-list precondition; getLastOrNull checks for an empty list"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 961, "note": "swapRemove requires a valid index and has already read items[i], so the list is nonempty"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 962, "note": "swapRemove clears the old last slot before decrementing length; the valid-index precondition still holds"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 1230, "note": "addOneAssumeCapacity increments length after checking capacity, so the new length is positive"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 1350, "note": "getLast has a documented nonempty-list precondition; getLastOrNull checks for an empty list"}
-      ]
-    },
-    {
       "repo": "oven-sh/bun",
       "rev": "b197aace47bf4530f36ce8850a5fc5be92dcbf72",
       "path": "src/bun.js/api/JSBundler.zig",
@@ -443,105 +425,6 @@
       "ref": "https://github.com/oven-sh/bun/pull/25563",
       "expect_not": [
         {"rule": "borrowed-slice-into-out-param", "line": 1019, "note": "after the fix: the string is duped"}
-      ]
-    },
-    {
-      "repo": "lbb00/xperf",
-      "rev": "d9a44cb20957f5bc27b24f23f76617646be080f6",
-      "path": "packages/zperf/examples/p14_alloc_shootout.zig",
-      "sha256": "1ee790e597f929954efff92931096181c8768aabbe1c2064120a786a9c9234fa",
-      "license": "MIT",
-      "closed": true,
-      "expect_not": [
-        {"rule": "index-minus-one-without-zero-guard", "line": 32, "note": "block_size is the constant 64"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 57, "note": "block_size is the constant 64"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 78, "note": "block_size is the constant 64"}
-      ]
-    },
-    {
-      "repo": "lbb00/xperf",
-      "rev": "d9a44cb20957f5bc27b24f23f76617646be080f6",
-      "path": "packages/zperf/examples/p18_labeled_switch.zig",
-      "sha256": "3fb8146323e5a538779834a49b3cc8c525ced070e1770adbae29ef58c519b5a4",
-      "license": "MIT",
-      "closed": true,
-      "expect_not": [
-        {"rule": "index-minus-one-without-zero-guard", "line": 51, "note": "the file builds its own bytecode, which pushes before every pop"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 54, "note": "the file builds its own bytecode, which pushes before every pop"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 78, "note": "the file builds its own bytecode, which pushes before every pop"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 82, "note": "the file builds its own bytecode, which pushes before every pop"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 100, "note": "the file builds its own bytecode, which pushes before every pop"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 105, "note": "the file builds its own bytecode, which pushes before every pop"}
-      ]
-    },
-    {
-      "repo": "lbb00/xperf",
-      "rev": "d9a44cb20957f5bc27b24f23f76617646be080f6",
-      "path": "packages/zperf/examples/p20_buffer_pool.zig",
-      "sha256": "1eb5880446e04170fb81666f5458fd40e6fc1dccb667544f3f9f1d1ef72d741e",
-      "license": "MIT",
-      "closed": true,
-      "expect_not": [
-        {"rule": "index-minus-one-without-zero-guard", "line": 62, "note": "buf_len is the constant 4096"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 80, "note": "buf_len is the constant 4096"}
-      ]
-    },
-    {
-      "repo": "lbb00/xperf",
-      "rev": "d9a44cb20957f5bc27b24f23f76617646be080f6",
-      "path": "packages/zperf/zperf-lint/src/lint.zig",
-      "sha256": "10a499dc0861b3335a7160e126bfa24ff5c50e9139ebbb079d760be2f402d41f",
-      "license": "MIT",
-      "closed": true,
-      "expect_not": [
-        {"rule": "index-minus-one-without-zero-guard", "line": 951, "note": "the branch requires params.len >= 3"}
-      ]
-    },
-    {
-      "repo": "ziglang/zig",
-      "rev": "dba1bf935390ddb0184a4dc72245454de6c06fd2",
-      "path": "lib/std/multi_array_list.zig",
-      "sha256": "e9dcc13c8b9a850aace63cd70299152270af6e22597e387b2e9266cf316466af",
-      "license": "MIT",
-      "closed": true,
-      "expect_not": [
-        {"rule": "index-minus-one-without-zero-guard", "line": 332, "note": "swapRemove requires a valid index, so the list is nonempty"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 333, "note": "swapRemove requires a valid index, so the list is nonempty"}
-      ]
-    },
-    {
-      "repo": "ziglang/zig",
-      "rev": "dba1bf935390ddb0184a4dc72245454de6c06fd2",
-      "path": "lib/std/priority_queue.zig",
-      "sha256": "3a7380798dd00f90d5784baa206c717d7a59d48c7ef872837c434a2a614ad08b",
-      "license": "MIT",
-      "closed": true,
-      "expect_not": [
-        {"rule": "index-minus-one-without-zero-guard", "line": 49, "note": "items.len was just incremented"}
-      ]
-    },
-    {
-      "repo": "ziglang/zig",
-      "rev": "dba1bf935390ddb0184a4dc72245454de6c06fd2",
-      "path": "lib/std/Uri.zig",
-      "sha256": "4a235dacc314a05a0d0ddca7325c627b0b222ad5582540f6d5c68d423c74810c",
-      "license": "MIT",
-      "closed": true,
-      "expect_not": [
-        {"rule": "return-borrowed-payload", "line": 75, "note": "documented: allocates from an arena only if needed, the result is not freed by the caller"}
-      ]
-    },
-    {
-      "repo": "ziglang/zig",
-      "rev": "dba1bf935390ddb0184a4dc72245454de6c06fd2",
-      "path": "lib/std/zip.zig",
-      "sha256": "59862e1dc7ec2e16963eb5dc24eff63f0adb2a91d63851f8bddef179389bf8ea",
-      "license": "MIT",
-      "closed": true,
-      "expect_not": [
-        {"rule": "array-maxint-off-by-one", "line": 405, "note": "the u16 value is a slice length, and 65535 fits"},
-        {"rule": "array-maxint-off-by-one", "line": 501, "note": "the u16 value is a slice length, and 65535 fits"},
-        {"rule": "index-minus-one-without-zero-guard", "line": 550, "note": "isBadFilename rejected an empty filename above"}
       ]
     }
   ]

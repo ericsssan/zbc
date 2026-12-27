@@ -227,8 +227,7 @@ test "midpoint-addition-overflow: variable divisor does not fire" {
 // is validated live against the corpus, not here: the unit-test harness runs
 // token-only (no resolver), so f64-typed locals can't be distinguished from
 // integers without the engine.  The `hasFloatDecl` syntactic fallback is what
-// the tests below exercise.  Regression covered live by ghostty font/face.zig
-// (`(start_y + end_y) / 2`, start_y/end_y inferred f64 → suppressed).
+// the tests below exercise.
 
 test "midpoint-addition-overflow: f32 pixel operands do not fire" {
     try testing.expectNoFire(check,

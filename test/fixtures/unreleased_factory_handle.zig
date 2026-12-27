@@ -1,4 +1,4 @@
-// unreleased-factory-handle — hexops/mach example class.
+// unreleased-factory-handle — GPU-style factory handle.
 // `const X = device.create*()` returns a refcounted handle with
 // initial refcount=1.  If neither defer-release nor ownership
 // transfer (return / struct-field store) happens, the ref leaks.

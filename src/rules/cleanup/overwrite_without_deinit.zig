@@ -1548,7 +1548,7 @@ test "overwrite-without-deinit: inline `defer this.field = saved;` (save/restore
 }
 
 test "overwrite-without-deinit: sibling switch arms are mutually exclusive — no FP" {
-    // Mimics the HTMLBundle.zig:433 pattern: a completion callback
+    // A completion callback
     // that transitions `this.state` from `.building` in one arm to
     // `.done` in another arm of `switch (result)`.  The two arms are
     // mutually exclusive so `priorVariantInFn` must NOT pick up the

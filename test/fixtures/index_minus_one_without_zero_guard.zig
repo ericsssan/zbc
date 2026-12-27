@@ -1,7 +1,7 @@
 // ericsssan/zbc#47 — `index-minus-one-without-zero-guard` must treat a
 // dominating assert / early exit that bounds the index away from zero as a
-// zero guard.  Shapes from lbb00/xperf
-// (packages/zperf/examples/p04_labeled_switch.zig), which had to disable the
+// zero guard.  Without this, a labeled-switch
+// interpreter has to disable the
 // rule on lines such as `std.debug.assert(sp >= 2); sp -= 1; stack[sp - 1] += stack[sp];`.
 
 const std = @import("std");
@@ -9,7 +9,7 @@ const assert = std.debug.assert;
 
 const Op = enum { push, add, pop, halt };
 
-// Guarded — the xperf labeled-switch interpreter shape.  Must NOT fire.
+// Guarded — the labeled-switch interpreter shape.  Must NOT fire.
 fn run(code: []const Op, stack: []u64) u64 {
     var sp: usize = 0;
     var pc: usize = 0;
