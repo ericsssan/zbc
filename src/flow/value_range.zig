@@ -31,8 +31,13 @@
 //!                  duals); dropped on any other assignment to x.
 //! Container facts: refined inside arms by `c.len > 0` / `!= 0` / `>= 1` /
 //!                  `0 < c.len` (+ `== 0` else duals); dropped when `c` is
-//!                  mutated (append/insert/resize/clear/pop/remove/… or
-//!                  reassigned, itself or through a parent: `self.* = …`).
+//!                  mutated (append/insert/resize/clear/… or reassigned,
+//!                  itself or through a parent: `self.* = …`).  A shrinking
+//!                  method on a parent counts (`s.pop()` shrinks `s.items`),
+//!                  as does passing `&c` or `&parent` to a call.  Removing
+//!                  one element (`pop`, `swapRemove`, `c.len -= 1`, …) lowers
+//!                  the proven minimum length, so `c.len >= 2` survives it as
+//!                  non-empty.  A `defer` takes effect when its block ends.
 //!                  Never added by straight-line code (growth is not tracked
 //!                  here) — only guards establish non-emptiness.
 //! Container const: `const N = <positive int literal>;` declared in a container
@@ -352,6 +357,15 @@ const State = struct {
         }
         try self.min_lens.append(gpa, .{ .path = path, .n = n });
     }
+    /// Forget the min-length bound of exactly `path`.
+    fn dropMinLen(self: *State, path: []const u8) void {
+        var i: usize = 0;
+        while (i < self.min_lens.items.len) {
+            if (std.mem.eql(u8, self.min_lens.items[i].path, path)) {
+                _ = self.min_lens.swapRemove(i);
+            } else i += 1;
+        }
+    }
     /// Drop min-length facts whose path is rooted at `root` (mutation of the
     /// container may shrink it — conservative, mirrors container kills).
     fn dropMinLensByRoot(self: *State, root: []const u8) void {
@@ -559,6 +573,28 @@ fn run(
 }
 
 fn analyzeNode(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!Flow {
+    const flow = try analyzeNodeKind(o, node, st);
+    // A statement or expression that does not hold the use may shrink or
+    // overwrite a container.  Control flow applies this arm by arm.
+    if (flow.answer == null and !o.tokenInNode(node) and !isControlFlow(o.tree.nodeTag(node))) {
+        try applyMutations(o, o.tree.firstToken(node), o.tree.lastToken(node), st);
+    }
+    return flow;
+}
+
+fn isControlFlow(tag: Ast.Node.Tag) bool {
+    return switch (tag) {
+        .block, .block_semicolon, .block_two, .block_two_semicolon,
+        .@"if", .if_simple, .@"switch", .switch_comma,
+        .@"while", .while_simple, .while_cont, .@"for", .for_simple,
+        // Runs at the end of its block, not here.
+        .@"defer", .@"errdefer",
+        => true,
+        else => false,
+    };
+}
+
+fn analyzeNodeKind(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!Flow {
     if (!o.spend()) return .{};
     const tree = o.tree;
     switch (tree.nodeTag(node)) {
@@ -571,7 +607,13 @@ fn analyzeNode(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!
                 return .{};
             }
             var buf: [2]Ast.Node.Index = undefined;
-            return analyzeSeq(o, blockStmts(tree, node, &buf), st);
+            const stmts = blockStmts(tree, node, &buf);
+            const flow = try analyzeSeq(o, stmts, st);
+            if (!o.tokenInNode(node)) for (stmts) |stmt| {
+                if (tree.nodeTag(stmt) != .@"defer") continue;
+                try applyMutations(o, tree.firstToken(stmt) + 1, tree.lastToken(stmt), st);
+            };
+            return flow;
         },
         .@"if", .if_simple => return analyzeIf(o, node, st),
         .@"switch", .switch_comma => return analyzeSwitch(o, node, st),
@@ -627,12 +669,10 @@ fn analyzeNode(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!
             if (o.tokenInNode(node)) {
                 // A call earlier in the same statement (`bump() + buf[gn - 1]`).
                 dropTargetAtCall(o, tree.firstToken(node), o.use_token, st);
+                if (o.use_token > tree.firstToken(node))
+                    try applyMutations(o, tree.firstToken(node), o.use_token - 1, st);
                 return .{ .answer = o.answerAt(st) };
             }
-            // A non-containing expression statement (e.g. a call) may mutate a
-            // tracked container in place — drop any it touches.  Scalars (value
-            // locals) are unaffected by such statements.
-            killMutatedContainers(o, node, st);
             return .{};
         },
     }
@@ -794,9 +834,6 @@ fn analyzeAssign(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory
         // A re-bind to `c.len` re-establishes the alias.
         if (lenContainerPath(o, rhs)) |cpath| try st.addAlias(o.gpa, .{ .scalar = name, .container = cpath });
     } else {
-        // Assignment through a field/index (`c.items = ...`) — conservatively
-        // drop container facts whose path the LHS could alter.
-        killMutatedContainers(o, node, st);
         // A field write (`self.bit_length = …`) invalidates value-aliases whose
         // path is rooted at the written path's head identifier.
         if (lhsRootIdent(o, lhs)) |root| st.dropValueAliasesByRoot(root);
@@ -855,8 +892,6 @@ fn analyzeCompoundAdd(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfM
         st.dropDiffAliasesByName(name);
         st.dropValueAliasesByRoot(name);
     st.dropScalarValsByName(name);
-    } else {
-        killMutatedContainers(o, node, st);
     }
     return .{};
 }
@@ -895,7 +930,6 @@ fn analyzeCompoundOther(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutO
         st.dropDiffAliasesByName(name);
         st.dropValueAliasesByRoot(name);
     } else {
-        killMutatedContainers(o, node, st);
         if (lhsRootIdent(o, lhs)) |root| st.dropValueAliasesByRoot(root);
     }
     return .{};
@@ -960,6 +994,8 @@ fn analyzeAssert(o: *Oracle, cond: Ast.Node.Index, st: *State) error{OutOfMemory
     if (refine.then_container) |n| if (!assertFactStable(o, cond, n)) {
         refine.then_container = null;
     };
+    // The condition may itself shrink a container after testing it.
+    try applyMutations(o, o.tree.firstToken(cond), o.tree.lastToken(cond), st);
     try applyRefine(o, st, refine.then_scalar, refine.then_scalar_min, refine.then_container, refine.then_container_min);
     return .{};
 }
@@ -1181,23 +1217,23 @@ fn analyzeIf(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!Fl
     const tree = o.tree;
     const if_data = tree.fullIf(node) orelse return .{};
     const cond = if_data.ast.cond_expr;
-    if (o.tokenInNode(cond)) return .{ .answer = o.answerAt(st) };
-
-    var refine: Refinement = .{};
-    collectRefinement(o, cond, &refine);
+    if (o.tokenInNode(cond)) {
+        const flow = try analyzeNode(o, cond, st);
+        return .{ .answer = flow.answer orelse o.answerAt(st) };
+    }
 
     const then_node = if_data.ast.then_expr;
     const else_opt = if_data.ast.else_expr.unwrap();
 
     var then_st = try st.clone(o.gpa);
     defer then_st.deinit(o.gpa);
-    try applyRefine(o, &then_st, refine.then_scalar, refine.then_scalar_min, refine.then_container, refine.then_container_min);
+    try refineThrough(o, cond, true, &then_st);
     if (o.tokenInNode(then_node)) return try analyzeNode(o, then_node, &then_st);
     const then_flow = try analyzeNode(o, then_node, &then_st);
 
     var else_st = try st.clone(o.gpa);
     defer else_st.deinit(o.gpa);
-    try applyRefine(o, &else_st, refine.else_scalar, refine.else_scalar_min, refine.else_container, refine.else_container_min);
+    try refineThrough(o, cond, false, &else_st);
     var else_flow: Flow = .{};
     if (else_opt) |else_node| {
         if (o.tokenInNode(else_node)) return try analyzeNode(o, else_node, &else_st);
@@ -1228,20 +1264,38 @@ fn analyzeShortCircuit(o: *Oracle, node: Ast.Node.Index, st: *State, is_and: boo
     const lhs = d[0];
     const rhs = d[1];
     if (o.tokenInNode(rhs)) {
-        var refine: Refinement = .{};
-        collectRefinement(o, lhs, &refine);
         var rhs_st = try st.clone(o.gpa);
         defer rhs_st.deinit(o.gpa);
-        const scalar = if (is_and) refine.then_scalar else refine.else_scalar;
-        const container = if (is_and) refine.then_container else refine.else_container;
-        const cmin = if (is_and) refine.then_container_min else refine.else_container_min;
-        const smin = if (is_and) refine.then_scalar_min else refine.else_scalar_min;
-        try applyRefine(o, &rhs_st, scalar, smin, container, cmin);
+        try refineThrough(o, lhs, is_and, &rhs_st);
         return try analyzeNode(o, rhs, &rhs_st);
     }
     if (o.tokenInNode(lhs)) return try analyzeNode(o, lhs, st);
     if (o.tokenInNode(node)) return .{ .answer = o.answerAt(st) };
     return .{};
+}
+
+/// Apply what holds once `cond` has evaluated to `truth`, in evaluation
+/// order: a later operand that shrinks a container undoes an earlier length
+/// test (`c.len > 0 and c.pop() != 0`), not the other way round.
+fn refineThrough(o: *Oracle, cond: Ast.Node.Index, truth: bool, st: *State) error{OutOfMemory}!void {
+    if (!o.spend()) return;
+    const tree = o.tree;
+    const tag = tree.nodeTag(cond);
+    if (tag == .grouped_expression) return refineThrough(o, tree.nodeData(cond).node_and_token[0], truth, st);
+    if (tag == .bool_not) return refineThrough(o, tree.nodeData(cond).node, !truth, st);
+    if ((tag == .bool_and and truth) or (tag == .bool_or and !truth)) {
+        const d = tree.nodeData(cond).node_and_node;
+        try refineThrough(o, d[0], truth, st);
+        return refineThrough(o, d[1], truth, st);
+    }
+    try applyMutations(o, tree.firstToken(cond), tree.lastToken(cond), st);
+    var r: Refinement = .{};
+    collectRefinement(o, cond, &r);
+    if (truth) {
+        try applyRefine(o, st, r.then_scalar, r.then_scalar_min, r.then_container, r.then_container_min);
+    } else {
+        try applyRefine(o, st, r.else_scalar, r.else_scalar_min, r.else_container, r.else_container_min);
+    }
 }
 
 /// `switch (scrutinee) { K => arm, … }`.  When the use is in an arm whose single
@@ -1264,6 +1318,7 @@ fn analyzeSwitch(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory
         var arm_st = try st.clone(o.gpa);
         defer arm_st.deinit(o.gpa);
         if (labeled) dropLoopMutated(o, node, &arm_st);
+        try applyMutations(o, tree.firstToken(sw.ast.condition), tree.lastToken(sw.ast.condition), &arm_st);
         if (scrut) |sn| {
             if (!labeled and sc.ast.values.len == 1) {
                 if (intLiteralVal(tree, sc.ast.values[0])) |k| {
@@ -1308,11 +1363,7 @@ fn analyzeLoop(o: *Oracle, node: Ast.Node.Index, st: *State, kind: LoopKind) err
         if (o.tokenInNode(b)) {
             var body_st = try st.clone(o.gpa);
             defer body_st.deinit(o.gpa);
-            if (cond_node) |c| {
-                var refine: Refinement = .{};
-                collectRefinement(o, c, &refine);
-                try applyRefine(o, &body_st, refine.then_scalar, refine.then_scalar_min, refine.then_container, refine.then_container_min);
-            }
+            if (cond_node) |c| try refineThrough(o, c, true, &body_st);
             return try analyzeNode(o, b, &body_st);
         }
     }
@@ -1621,6 +1672,8 @@ fn applyCmp(out: *Refinement, ok: OperandKey, cmp: Cmp, lit: u64, flipped: bool)
         switch (op) {
             .ge => then_true = true, // key >= 1
             .lt => else_true = true, // key < 1 ⟹ key == 0 ⟹ else: key > 0
+            .gt => { then_true = true; then_min = 2; }, // key > 1 ⟹ >= 2
+            .le => { else_true = true; else_min = 2; }, // else of key<=1 ⟹ >= 2
             else => {},
         }
     } else { // lit >= 2
@@ -1656,16 +1709,6 @@ fn applyCmp(out: *Refinement, ok: OperandKey, cmp: Cmp, lit: u64, flipped: bool)
     }
 }
 
-/// Drop container facts whose root path is mutated within `node`'s tokens.
-fn killMutatedContainers(o: *Oracle, node: Ast.Node.Index, st: *State) void {
-    if (st.containers.keys.items.len == 0 and st.aliases.items.len == 0 and
-        st.min_lens.items.len == 0) return;
-    const tree = o.tree;
-    const first = tree.firstToken(node);
-    const last = tree.lastToken(node);
-    dropContainersMutatedInTokens(tree, first, last, st);
-}
-
 fn dropLoopMutated(o: *Oracle, loop_node: Ast.Node.Index, st: *State) void {
     const tree = o.tree;
     const first = tree.firstToken(loop_node);
@@ -1686,110 +1729,235 @@ fn dropLoopMutated(o: *Oracle, loop_node: Ast.Node.Index, st: *State) void {
     dropContainersMutatedInTokens(tree, first, last, st);
 }
 
-/// Mutating container methods (grow/shrink/clear).
-fn isMutatingMethod(name: []const u8) bool {
-    const muts = [_][]const u8{
-        "append",      "appendSlice",        "appendAssumeCapacity", "appendNTimes",
-        "insert",      "insertSlice",        "resize",               "shrinkAndFree",
-        "shrinkRetainingCapacity",          "clearRetainingCapacity", "clearAndFree",
-        "pop",         "popOrNull",          "orderedRemove",        "swapRemove",
-        "addOne",      "addOneAssumeCapacity", "addManyAsArray",     "addManyAsSlice",
-        "ensureTotalCapacity",              "ensureUnusedCapacity", "writer",
-        "deinit",      "toOwnedSlice",
-    };
-    for (muts) |m| if (std.mem.eql(u8, name, m)) return true;
-    return false;
+/// What a token range can do to the length of a container.
+pub const Mutation = union(enum) {
+    none,
+    /// Removes at most this many elements.
+    removes: u64,
+    /// Adds elements: the length does not go down.
+    grows,
+    /// Anything else: the new length is unknown.
+    unknown,
+
+    /// May the length be lower afterwards?
+    pub fn mayShrink(self: Mutation) bool {
+        return self == .removes or self == .unknown;
+    }
+    fn then(a: Mutation, b: Mutation) Mutation {
+        if (a == .none) return b;
+        if (b == .none) return a;
+        if (a == .unknown or b == .unknown) return .unknown;
+        if (a == .removes and b == .removes) return .{ .removes = a.removes +| b.removes };
+        if (a == .grows and b == .grows) return .grows;
+        return .unknown;
+    }
+};
+
+const Method = enum { removes_one, shrinks, grows };
+
+const methods: std.StaticStringMap(Method) = .initComptime(.{
+    .{ "pop", .removes_one },                   .{ "popOrNull", .removes_one },
+    .{ "popFirst", .removes_one },              .{ "popLast", .removes_one },
+    .{ "popMin", .removes_one },                .{ "popMax", .removes_one },
+    .{ "orderedRemove", .removes_one },         .{ "swapRemove", .removes_one },
+    .{ "remove", .removes_one },                .{ "removeOrNull", .removes_one },
+    .{ "removeIndex", .removes_one },           .{ "removeMin", .removes_one },
+    .{ "removeMax", .removes_one },
+    .{ "popIndex", .removes_one },
+    .{ "shrinkAndFreePrecise", .shrinks },      .{ "shrinkToLen", .shrinks },
+    .{ "shrinkToLenSentinel", .shrinks },       .{ "replaceRangeBounded", .shrinks },
+    .{ "toOwnedSliceAssert", .shrinks },        .{ "toOwnedSliceSentinelAssert", .shrinks },
+    .{ "orderedRemoveMany", .shrinks },         .{ "resize", .shrinks },
+    .{ "shrinkAndFree", .shrinks },             .{ "shrinkRetainingCapacity", .shrinks },
+    .{ "clear", .shrinks },                     .{ "clearRetainingCapacity", .shrinks },
+    .{ "clearAndFree", .shrinks },              .{ "replaceRange", .shrinks },
+    .{ "replaceRangeAssumeCapacity", .shrinks }, .{ "toOwnedSlice", .shrinks },
+    .{ "toOwnedSliceSentinel", .shrinks },      .{ "moveToUnmanaged", .shrinks },
+    .{ "deinit", .shrinks },
+    .{ "append", .grows },                      .{ "appendSlice", .grows },
+    .{ "appendAssumeCapacity", .grows },        .{ "appendNTimes", .grows },
+    .{ "insert", .grows },                      .{ "insertSlice", .grows },
+    .{ "addOne", .grows },                      .{ "addOneAssumeCapacity", .grows },
+    .{ "addManyAsArray", .grows },              .{ "addManyAsSlice", .grows },
+    .{ "ensureTotalCapacity", .grows },         .{ "ensureUnusedCapacity", .grows },
+    .{ "writer", .grows },
+});
+
+/// What [first,last] does to the container spelled `path` ("arr",
+/// "self.items"): a method on it, a shrinking method on a parent of it
+/// (`s.pop()` for `s.items`), a write to it or through a parent, or `&` of
+/// either passed to a call.
+pub fn mutationIn(tree: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, path: []const u8) Mutation {
+    const tags = tree.tokens.items(.tag);
+    var out: Mutation = .none;
+    var t = first;
+    while (t <= last) : (t += 1) {
+        // `other.self = …` does not write `self`.
+        if (t > 0 and tags[t - 1] == .period) continue;
+        var end: usize = 0;
+        while (end < path.len) {
+            end = std.mem.indexOfScalarPos(u8, path, end + 1, '.') orelse path.len;
+            const after = matchPathTokens(tree, t, last, path[0..end]) orelse continue;
+            if (after > last) break;
+            out = out.then(mutationAt(tree, t, after, last, end == path.len));
+        }
+    }
+    return out;
 }
 
-/// For each tracked container path, drop it if the token range mutates it:
-/// `<path> . <mutating-method> (` or `<path> <assign-op>` or `<path> . X =`.
+/// The effect of the path (or parent of it, when not `whole`) spelled by the
+/// tokens [t, after).
+fn mutationAt(tree: *const Ast, t: Ast.TokenIndex, after: Ast.TokenIndex, last: Ast.TokenIndex, whole: bool) Mutation {
+    const tags = tree.tokens.items(.tag);
+    // `var x = …` declares `x`.
+    if (t > 0 and (tags[t - 1] == .keyword_var or tags[t - 1] == .keyword_const)) return .none;
+    // `f(&s)`, `f(a, &s.items)`: the callee gets a pointer it can shrink through.
+    if (t > 1 and tags[t - 1] == .ampersand and (tags[t - 2] == .l_paren or tags[t - 2] == .comma) and
+        after <= last and (tags[after] == .r_paren or tags[after] == .comma)) return .unknown;
+    switch (tags[after]) {
+        .period_asterisk => return if (after < last and isAssignOp(tags[after + 1])) .unknown else .none,
+        .period => {
+            if (after + 2 > last or tags[after + 1] != .identifier) return .none;
+            const member = tree.tokenSlice(after + 1);
+            if (tags[after + 2] == .l_paren) {
+                const method = methods.get(member) orelse return .none;
+                return switch (method) {
+                    .removes_one => .{ .removes = 1 },
+                    .shrinks => .unknown,
+                    // Growing a parent says nothing about this path.
+                    .grows => if (whole) .grows else .none,
+                };
+            }
+            if (!whole or !isAssignOp(tags[after + 2])) return .none;
+            if (!std.mem.eql(u8, member, "len")) return .unknown;
+            if (tags[after + 2] == .plus_equal) return .grows;
+            if (tags[after + 2] == .minus_equal and after + 3 <= last and tags[after + 3] == .number_literal) {
+                const k = std.fmt.parseInt(u64, tree.tokenSlice(after + 3), 0) catch return .unknown;
+                return .{ .removes = k };
+            }
+            return .unknown;
+        },
+        else => return if (isAssignOp(tags[after])) .unknown else .none,
+    }
+}
+
+/// Apply [first,last] to the container facts.  Removing elements lowers a
+/// proven minimum length; every other mutation drops the fact.
+fn applyMutations(o: *Oracle, first: Ast.TokenIndex, last: Ast.TokenIndex, st: *State) error{OutOfMemory}!void {
+    const tree = o.tree;
+    var i: usize = 0;
+    while (i < st.containers.keys.items.len) {
+        const path = st.containers.keys.items[i];
+        const min = st.minLenOf(path) orelse 1;
+        switch (mutationIn(tree, first, last, path)) {
+            .none => {
+                i += 1;
+                continue;
+            },
+            .removes => |k| if (min > k) {
+                st.dropMinLen(path);
+                if (min - k >= 2) try st.setMinLen(o.gpa, path, min - k);
+                i += 1;
+                continue;
+            },
+            .grows, .unknown => {},
+        }
+        st.dropMinLen(path);
+        _ = st.containers.keys.swapRemove(i);
+    }
+    dropStaleAliases(tree, first, last, st);
+}
+
+/// A mutated container stales any `n = c.len` length snapshot.
+fn dropStaleAliases(tree: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, st: *State) void {
+    var i: usize = 0;
+    while (i < st.aliases.items.len) {
+        if (mutationIn(tree, first, last, st.aliases.items[i].container) != .none) {
+            _ = st.aliases.swapRemove(i);
+        } else i += 1;
+    }
+}
+
+/// Drop every fact about a container the token range mutates (used where
+/// the range may run any number of times).
 fn dropContainersMutatedInTokens(
     tree: *const Ast,
     first: Ast.TokenIndex,
     last: Ast.TokenIndex,
     st: *State,
 ) void {
-    if (st.containers.keys.items.len == 0 and st.aliases.items.len == 0 and
-        st.min_lens.items.len == 0) return;
-    const tags = tree.tokens.items(.tag);
     var i: usize = 0;
     while (i < st.containers.keys.items.len) {
-        const path = st.containers.keys.items[i];
-        if (containerMutatedInTokens(tree, tags, first, last, path)) {
+        if (mutationIn(tree, first, last, st.containers.keys.items[i]) != .none) {
             _ = st.containers.keys.swapRemove(i);
         } else i += 1;
     }
-    // A mutated container also stales any `n = c.len` length snapshot.
-    var ai: usize = 0;
-    while (ai < st.aliases.items.len) {
-        if (containerMutatedInTokens(tree, tags, first, last, st.aliases.items[ai].container)) {
-            _ = st.aliases.swapRemove(ai);
-        } else ai += 1;
+    var m: usize = 0;
+    while (m < st.min_lens.items.len) {
+        if (mutationIn(tree, first, last, st.min_lens.items[m].path) != .none) {
+            _ = st.min_lens.swapRemove(m);
+        } else m += 1;
     }
-    // ...and any proven `path.len >= N` lower bound (a grow/shrink/clear
-    // may invalidate it).
-    var mi: usize = 0;
-    while (mi < st.min_lens.items.len) {
-        if (containerMutatedInTokens(tree, tags, first, last, st.min_lens.items[mi].path)) {
-            _ = st.min_lens.swapRemove(mi);
-        } else mi += 1;
-    }
+    dropStaleAliases(tree, first, last, st);
 }
 
-/// True iff `path` (a source spelling like "arr" or "self.items") is mutated
-/// in [first,last]: a call `path.<mut>(`, `path <assign>`, or `path.<f> =`.
-fn containerMutatedInTokens(
-    tree: *const Ast,
-    tags: []const std.zig.Token.Tag,
-    first: Ast.TokenIndex,
-    last: Ast.TokenIndex,
-    path: []const u8,
-) bool {
-    if (replacedThroughParent(tree, tags, first, last, path)) return true;
+/// The last token in `body` from which the length of `path` may have gone
+/// down by the time `use` runs, or null when it cannot have.  That is the
+/// latest shrink written before the use, or the start of a loop that holds
+/// the use and shrinks after it (the next pass).  A `defer` or `errdefer`
+/// counts only once its block has closed.
+pub fn lastShrinkBefore(tree: *const Ast, body: Ast.Node.Index, path: []const u8, use: Ast.TokenIndex) ?Ast.TokenIndex {
+    const tags = tree.tokens.items(.tag);
+    const first = tree.firstToken(body);
+    var out: ?Ast.TokenIndex = null;
     var t = first;
-    while (t + 1 <= last) : (t += 1) {
-        // Match the path as a contiguous source run beginning at token t.
-        const after = matchPathTokens(tree, t, last, path) orelse continue;
-        // after = token index just past the matched path.
-        if (after > last) return false;
-        switch (tags[after]) {
-            .period => {
-                // path.<ident>(  → method call; treat as mutation if the
-                // method is mutating, OR `path.<ident> =` (field write).
-                if (after + 1 <= last and tags[after + 1] == .identifier) {
-                    const m = tree.tokenSlice(after + 1);
-                    if (after + 2 <= last and tags[after + 2] == .l_paren and isMutatingMethod(m)) return true;
-                    if (after + 2 <= last and isAssignOp(tags[after + 2])) return true;
+    while (t < use) : (t += 1) {
+        if (tags[t] == .keyword_defer or tags[t] == .keyword_errdefer) {
+            const stop = deferEnd(tree, t, tree.lastToken(body));
+            // Does the block that holds the `defer` still hold the use?
+            var depth: u32 = 0;
+            var j = stop + 1;
+            while (j < use) : (j += 1) {
+                if (tags[j] == .l_brace) depth += 1 else if (tags[j] == .r_brace) {
+                    if (depth == 0) break;
+                    depth -= 1;
                 }
-            },
-            else => if (isAssignOp(tags[after])) return true,
+            }
+            if (j >= use) {
+                t = stop;
+                continue;
+            }
+        }
+        if (isShrinkAt(tree, t, use, path)) out = t;
+    }
+    var i: u32 = 1;
+    while (i < tree.nodes.len) : (i += 1) {
+        const node: Ast.Node.Index = @enumFromInt(i);
+        switch (tree.nodeTag(node)) {
+            .@"while", .while_simple, .while_cont, .@"for", .for_simple => {},
+            else => continue,
+        }
+        const lo = tree.firstToken(node);
+        const hi = tree.lastToken(node);
+        if (lo < first or lo >= use or hi <= use or (out != null and lo <= out.?)) continue;
+        var after = use + 1;
+        while (after <= hi) : (after += 1) {
+            if (!isShrinkAt(tree, after, hi, path)) continue;
+            out = lo;
+            break;
         }
     }
-    return false;
+    return out;
 }
 
-/// True iff [first,last] overwrites what holds `path`: `path.* =`, or
-/// `parent.* =` / `parent =` for a parent of it (`self` for `self.items`).
-fn replacedThroughParent(
-    tree: *const Ast,
-    tags: []const std.zig.Token.Tag,
-    first: Ast.TokenIndex,
-    last: Ast.TokenIndex,
-    path: []const u8,
-) bool {
+fn isShrinkAt(tree: *const Ast, t: Ast.TokenIndex, last: Ast.TokenIndex, path: []const u8) bool {
+    if (t > 0 and tree.tokenTag(t - 1) == .period) return false;
     var end: usize = 0;
     while (end < path.len) {
         end = std.mem.indexOfScalarPos(u8, path, end + 1, '.') orelse path.len;
-        var t = first;
-        while (t < last) : (t += 1) {
-            // `other.self = …` does not write `self`.
-            if (t > 0 and tags[t - 1] == .period) continue;
-            const after = matchPathTokens(tree, t, last, path[0..end]) orelse continue;
-            if (after > last) continue;
-            if (tags[after] == .period_asterisk) {
-                if (after < last and isAssignOp(tags[after + 1])) return true;
-            } else if (end < path.len and isAssignOp(tags[after])) return true;
-        }
+        const after = matchPathTokens(tree, t, last, path[0..end]) orelse continue;
+        if (after > last) return false;
+        if (mutationAt(tree, t, after, last, end == path.len).mayShrink()) return true;
     }
     return false;
 }

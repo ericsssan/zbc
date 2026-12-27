@@ -75,6 +75,11 @@
 //!   7. Zero access (window 40): `IDENT [ 0 ]` before the subscript.  It does
 //!      not look at the type, so it also silences sentinel-terminated slices.
 //!
+//!   Checks 1-7 do not follow a shrink.  When `c` in `c[c.len - 1]` may have
+//!   shrunk before the subscript (`value_range.lastShrinkBefore`), only the
+//!   oracle, an `and` guard or `[0]` access after the last shrink, and the
+//!   previous-statement checks (6, 8) can suppress.
+//!
 //!   8. Length growth: the previous statement is `c.len += N`, N a positive
 //!      integer literal (`+=` cannot wrap), and this one has no call, block,
 //!      loop, `defer`, `errdefer` or `asm` (`collectAfterLengthGrowth`).
@@ -543,7 +548,7 @@ fn checkBody(
             if (ident_nodes.get(t + 1)) |opnode| {
                 if (cache.comptimeIntValueOf(opnode) != null) continue;
             }
-            if (hasAndGuard(tags, tree, t, &.{idx_name})) continue;
+            if (hasAndGuard(tags, tree, 0, t, &.{idx_name})) continue;
             if (hasOrGuard(tags, tree, first, last, t, &.{idx_name})) continue;
             if (isInGuardedRange(guarded.items, t, &.{idx_name})) continue;
             if (hasAssertGuard(tags, tree, first, t, &.{idx_name})) continue;
@@ -582,12 +587,20 @@ fn checkBody(
             if (adjacent_proven.contains(t)) continue;
             // `constants.X` is a comptime namespace in Zig; subscripts are safe.
             if (std.mem.eql(u8, outer_name, "constants")) continue;
-            if (hasAndGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
+            if (std.mem.eql(u8, idx_name, "len")) {
+                if (value_range.lastShrinkBefore(tree, body, outer_name, t)) |shrink| {
+                    const names = [_][]const u8{ outer_name, idx_name };
+                    if (provenAfterShrink(gpa, tree, body, cache, outer_name, &names, shrink, t)) continue;
+                    try report(gpa, problems, tree, t, idx_name);
+                    continue;
+                }
+            }
+            if (hasAndGuard(tags, tree, 0, t, &.{ outer_name, idx_name })) continue;
             if (hasOrGuard(tags, tree, first, last, t, &.{ outer_name, idx_name })) continue;
             if (isInGuardedRange(guarded.items, t, &.{ outer_name, idx_name })) continue;
             if (hasAssertGuard(tags, tree, first, t, &.{ outer_name, idx_name })) continue;
             if (hasEarlyReturnGuard(tags, tree, first, last, t, &.{ outer_name, idx_name })) continue;
-            if (hasZeroAccessGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
+            if (hasZeroAccessGuard(tags, tree, 0, t, &.{ outer_name, idx_name })) continue;
             if (hasIncrementGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
             if (hasInitToOneGuard(tags, tree, first, t, &.{ outer_name, idx_name })) continue;
             if (hasPriorArithmeticGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
@@ -625,25 +638,50 @@ fn checkBody(
             const field_name = tree.tokenSlice(t + 3);
             if (adjacent_proven.contains(t)) continue;
             if (std.mem.eql(u8, recv_name, "constants")) continue;
-            if (hasAndGuard(tags, tree, t, &.{ recv_name, field_name, "len" })) continue;
+            // The container path as the exact source spelling (matches the
+            // oracle's source-substring keys).
+            const starts = tree.tokens.items(.start);
+            const path = tree.source[starts[t + 1] .. starts[t + 3] + tree.tokenSlice(t + 3).len];
+            if (value_range.lastShrinkBefore(tree, body, path, t)) |shrink| {
+                const names = [_][]const u8{ recv_name, field_name, "len" };
+                if (provenAfterShrink(gpa, tree, body, cache, path, &names, shrink, t)) continue;
+                try reportC(gpa, problems, tree, t, recv_name, field_name);
+                continue;
+            }
+            if (hasAndGuard(tags, tree, 0, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasOrGuard(tags, tree, first, last, t, &.{ recv_name, field_name, "len" })) continue;
             if (isInGuardedRange(guarded.items, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasAssertGuard(tags, tree, first, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasEarlyReturnGuard(tags, tree, first, last, t, &.{ recv_name, field_name, "len" })) continue;
-            if (hasZeroAccessGuard(tags, tree, t, &.{ recv_name, field_name })) continue;
+            if (hasZeroAccessGuard(tags, tree, 0, t, &.{ recv_name, field_name })) continue;
             // Value-range oracle: index is `recv.field.len`; a dominating proof
             // that container `recv.field` is non-empty makes `…len - 1` safe.
-            // Build the container path as the exact source spelling (matches
-            // the oracle's source-substring keys).
-            {
-                const starts = tree.tokens.items(.start);
-                const path = tree.source[starts[t + 1] .. starts[t + 3] + tree.tokenSlice(t + 3).len];
-                if (value_range.provesNonempty(gpa, tree, body, path, t, cache)) continue;
-            }
+            if (value_range.provesNonempty(gpa, tree, body, path, t, cache)) continue;
             try reportC(gpa, problems, tree, t, recv_name, field_name);
             continue;
         }
     }
+}
+
+/// May `path.len - 1` at `t` be cleared, when `path` may have shrunk at
+/// `shrink`?  Only by the value-range oracle, which follows the shrink, or by
+/// an `and` guard or `[0]` access written after it.
+fn provenAfterShrink(
+    gpa: std.mem.Allocator,
+    tree: *const Ast,
+    body: Ast.Node.Index,
+    cache: *file_cache_mod.FileCache,
+    path: []const u8,
+    names: []const []const u8,
+    shrink: Ast.TokenIndex,
+    t: Ast.TokenIndex,
+) bool {
+    const tags = tree.tokens.items(.tag);
+    // The guards take `[0]` accesses and `and`s from the last few dozen
+    // tokens: hide the ones up to the shrink.
+    if (hasAndGuard(tags, tree, shrink + 3, t, names)) return true;
+    if (hasZeroAccessGuard(tags, tree, shrink, t, names)) return true;
+    return value_range.provesNonempty(gpa, tree, body, path, t, cache);
 }
 
 /// True when `keyword_comptime` appears within 5 tokens before `[`.
@@ -721,6 +759,7 @@ fn isPositiveGuardTriple(
 fn hasAndGuard(
     tags: []const std.zig.Token.Tag,
     tree: *const Ast,
+    floor: Ast.TokenIndex,
     t: Ast.TokenIndex,
     guard_names: []const []const u8,
 ) bool {
@@ -729,7 +768,7 @@ fn hasAndGuard(
     // `while (end > 0 and (arr[end-1] == x or arr[end-1] == y or arr[end-1] == z))`
     // where late subscripts are ~25+ tokens from the `and`.
     const window: u32 = 30;
-    const start: Ast.TokenIndex = if (t >= window) t - window else 0;
+    const start: Ast.TokenIndex = @max(if (t >= window) t - window else 0, floor);
     var k: Ast.TokenIndex = t;
     while (k > start) {
         k -= 1;
@@ -2216,12 +2255,13 @@ fn exitTargetContainsUse(tree: *const Ast, exit: Ast.TokenIndex, use: Ast.TokenI
 fn hasZeroAccessGuard(
     tags: []const std.zig.Token.Tag,
     tree: *const Ast,
+    floor: Ast.TokenIndex,
     t: Ast.TokenIndex,
     guard_names: []const []const u8,
 ) bool {
     if (t < 4) return false;
     const window: u32 = 40;
-    const start: Ast.TokenIndex = if (t >= window) t - window else 0;
+    const start: Ast.TokenIndex = @max(if (t >= window) t - window else 0, floor);
     var k: Ast.TokenIndex = t;
     while (k > start) {
         k -= 1;
@@ -4804,4 +4844,96 @@ test "index-minus-one-without-zero-guard: replacing the parent drops a length gu
         \\    return self.items[self.items.len - 1];
         \\}
     );
+}
+
+fn expectLast(comptime fires: bool, comptime body: []const u8) !void {
+    const src = "fn f(s: *List, k: u8) !u8 {\n" ++ body ++ "\n    return 0;\n}\n";
+    if (fires) try testing.expectFires(check, R, src) else try testing.expectNoFire(check, src);
+}
+
+test "index-minus-one-without-zero-guard: a shrink after the length guard fires" {
+    const last = "return s.items[s.items.len - 1];";
+    const guard = "if (s.items.len == 0) return 0;\n";
+    // Methods on the list that holds `items`.
+    try expectLast(true, guard ++ "_ = s.pop();\n" ++ last);
+    try expectLast(true, guard ++ "const v = s.pop();\n_ = v;\n" ++ last);
+    try expectLast(true, guard ++ "const v = s.pop() orelse return 0;\n_ = v;\n" ++ last);
+    try expectLast(true, guard ++ "_ = s.swapRemove(0);\n" ++ last);
+    try expectLast(true, guard ++ "_ = s.orderedRemove(0);\n" ++ last);
+    try expectLast(true, guard ++ "s.clearRetainingCapacity();\n" ++ last);
+    try expectLast(true, guard ++ "s.clearAndFree(gpa);\n" ++ last);
+    try expectLast(true, guard ++ "s.shrinkRetainingCapacity(k);\n" ++ last);
+    try expectLast(true, guard ++ "try s.resize(gpa, k);\n" ++ last);
+    try expectLast(true, guard ++ "s.replaceRangeAssumeCapacity(0, 1, &.{});\n" ++ last);
+    try expectLast(true, guard ++ "_ = try s.toOwnedSlice(gpa);\n" ++ last);
+    try expectLast(true, guard ++ "_ = s.items.pop();\n" ++ last);
+    // Writes to the length, and a pointer handed to a call.
+    try expectLast(true, guard ++ "s.items.len -= 1;\n" ++ last);
+    try expectLast(true, guard ++ "s.items = s.items[1..];\n" ++ last);
+    try expectLast(true, guard ++ "drain(&s);\n" ++ last);
+    try expectLast(true, guard ++ "drain(k, &s.items);\n" ++ last);
+    // Shrinks inside other constructs.
+    try expectLast(true, guard ++ "if (k == 0) _ = s.pop();\n" ++ last);
+    try expectLast(true, guard ++ "switch (k) {\n0 => _ = s.pop(),\nelse => {},\n}\n" ++ last);
+    try expectLast(true, guard ++ "{\ndefer _ = s.pop();\n}\n" ++ last);
+    try expectLast(true, guard ++ "return s.pop().? + s.items[s.items.len - 1];");
+    try expectLast(true, guard ++ "for (0..k) |_| {\n_ = s.items[s.items.len - 1];\n_ = s.pop();\n}");
+}
+
+test "index-minus-one-without-zero-guard: every guard form sees the shrink" {
+    const last = "return s.items[s.items.len - 1];";
+    try expectLast(true, "if (s.items.len > 0) {\n_ = s.pop();\n" ++ last ++ "\n}");
+    try expectLast(true, "while (s.items.len > 0) {\n_ = s.pop();\n_ = s.items[s.items.len - 1];\n}");
+    try expectLast(true, "std.debug.assert(s.items.len > 0);\n_ = s.pop();\n" ++ last);
+    try expectLast(true, "_ = s.items[0];\n_ = s.pop();\n" ++ last);
+    try expectLast(true, "return s.items.len > 0 and s.pop() != 0 and s.items[s.items.len - 1] == 1;");
+    try expectLast(true, "return s.items.len == 0 or s.pop() == null or s.items[s.items.len - 1] == 1;");
+    try expectLast(true, "if (s.items.len > 0 and s.pop() != null) {\n" ++ last ++ "\n}");
+}
+
+test "index-minus-one-without-zero-guard: guards that survive a shrink stay silent" {
+    const last = "return s.items[s.items.len - 1];";
+    const guard = "if (s.items.len == 0) return 0;\n";
+    // Guarded again after the shrink.
+    try expectLast(false, guard ++ "_ = s.pop();\n" ++ guard ++ last);
+    try expectLast(false, "_ = s.pop();\nif (s.items.len > 0) {\n" ++ last ++ "\n}");
+    // Enough elements for one removal.
+    try expectLast(false, "if (s.items.len < 2) return 0;\n_ = s.pop();\n" ++ last);
+    try expectLast(false, "if (s.items.len > 1) {\n_ = s.pop();\n" ++ last ++ "\n}");
+    try expectLast(false, "while (s.items.len > 1) {\n_ = s.pop();\n_ = s.items[s.items.len - 1];\n}");
+    // The shrink comes after the use, or is deferred.
+    try expectLast(false, "while (s.items.len > 0) {\n_ = s.items[s.items.len - 1];\n_ = s.pop();\n}");
+    try expectLast(false, guard ++ "defer _ = s.pop();\n" ++ last);
+    // The shrinking path leaves the function.
+    try expectLast(false, guard ++ "if (k == 0) {\n_ = s.pop();\nreturn 0;\n}\n" ++ last);
+    // Another container, growth, and calls that do not shrink.
+    try expectLast(false, guard ++ "_ = other.pop();\n_ = s.other.pop();\n" ++ last);
+    try expectLast(false, guard ++ "try s.append(gpa, k);\n" ++ last);
+    try expectLast(false, guard ++ "s.sort();\nlog(s, &k);\n" ++ last);
+}
+
+test "index-minus-one-without-zero-guard: a bare slice that is re-sliced or shortened fires" {
+    try testing.expectFires(check, R,
+        \\fn last(list: []u8) u8 {
+        \\    var x = list;
+        \\    if (x.len == 0) return 0;
+        \\    x = x[1..];
+        \\    return x[x.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\fn last(list: []u8) u8 {
+        \\    var x = list;
+        \\    if (x.len == 0) return 0;
+        \\    x.len -= 1;
+        \\    return x[x.len - 1];
+        \\}
+    );
+}
+
+test "index-minus-one-without-zero-guard: evidence after the last shrink still counts" {
+    try expectLast(false, "_ = s.pop();\nreturn @intFromBool(s.items[0] == 1 and s.items[s.items.len - 1] == 2);");
+    try expectLast(false, "_ = s.pop();\nwhile (s.items.len > k and s.items[s.items.len - 1] == 0) {\n_ = s.pop();\n}");
+    try expectLast(true, "while (k > 0) {\n_ = s.items[s.items.len - 1];\n_ = s.pop();\n}");
+    try expectLast(true, "const a = s.items.len > k and s.pop() != null;\n_ = a;\nreturn s.items[s.items.len - 1];");
 }

@@ -53,6 +53,27 @@ a later subscript inside its target body.
 
 An empty-body `if (n == 0) {}` is not a guard.
 
+A guard on `c.len` does not survive a shrink of `c`:
+
+```zig
+if (s.items.len == 0) return;
+_ = s.pop();
+_ = s.items[s.items.len - 1]; // fires
+```
+
+A shrink is a removing, clearing, resizing or ownership-taking method
+(`pop`, `swapRemove`, `orderedRemove`, `clearRetainingCapacity`, `resize`,
+`toOwnedSlice`, …) on `c` or on what holds it, a write to `c` or `c.len`, or
+`&c` or `&s` passed to a call.  Removing one element keeps a guard of two or
+more (`if (s.items.len < 2) return;`), and a new guard after the shrink
+counts.  A call that receives a pointer without `&` (`drain(s)`), and a
+method with another name (`s.drain()`), are not tracked.
+
+After a shrink, guards and asserts that the value-range oracle follows, a
+new `c.len += 1`, an element access in the previous statement, and an `and`
+guard or `c[0]` written after the shrink count.  The other looser heuristics
+do not.
+
 A `const N = 64;` (any positive integer literal) in a container around the
 subscript makes `N - 1` safe.
 
