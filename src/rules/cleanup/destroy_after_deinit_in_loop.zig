@@ -228,7 +228,7 @@ fn lastFieldIdentBefore(tree: *const Ast, close_paren: Ast.TokenIndex) ?[]const 
 ///
 /// Resolution: scan the field's type expression for the element-
 /// type identifier inside the LAST `(...)` (e.g.
-/// `ArrayListUnmanaged(*H2.PendingConnect)` → `PendingConnect`).
+/// `ArrayListUnmanaged(*ns.Item)` → `Item`).
 /// Then use the cross-file project index to find that type's
 /// `deinit` method and walk its body for the destroy call.
 fn elementTypeDeinitSelfDestroys(
@@ -339,7 +339,7 @@ fn isPointerListField(tree: *const Ast, field_name: []const u8) bool {
     while (std.mem.indexOfPos(u8, src, idx, pat)) |found| {
         // Word-boundary check: the byte BEFORE the match must not be
         // an identifier continuation char.  Otherwise `entries: ` would
-        // match inside `extra_execution_entries: `, picking up the
+        // match inside `extra_entries: `, picking up the
         // outer field's type expression instead of the named field's.
         if (found > 0 and isIdentByte(src[found - 1])) {
             idx = found + 1;
@@ -349,8 +349,8 @@ fn isPointerListField(tree: *const Ast, field_name: []const u8) bool {
         // expression — bounded by the next `,` or `=` (default) or
         // newline at brace-depth 0.  Without the bound, a 120-byte
         // window leaked into adjacent field decls (`entries: ...,
-        // afterAll: Managed(*ExecutionEntry),` — the `(*` belongs
-        // to afterAll, not entries).
+        // others: Managed(*Item),` — the `(*` belongs to `others`,
+        // not `entries`).
         const type_start = found + pat.len;
         const type_end = fieldTypeExprEnd(src, type_start);
         const slice = src[type_start..type_end];

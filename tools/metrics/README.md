@@ -291,7 +291,7 @@ by another function.
 
 | Run | TP | FP | FN | precision | recall |
 |---|---:|---:|---:|---:|---:|
-| Current baseline | 19 | 0 | 12 | 100.0% | 61.3% |
+| Current baseline | 19 | 0 | 12 | n/a | 61.3% |
 
 The sample is too small and too skewed to estimate zbc's precision or
 recall in general:
@@ -299,8 +299,8 @@ recall in general:
 - Most known bugs come from the fix PRs the rules were written from, so
   recall is optimistic.
 - Every file is open-world, so a false positive is counted only on a
-  labeled fixed site. The precision figure says nothing about precision
-  on real code.
+  labeled fixed site. A precision figure would say nothing about
+  precision on real code, so none is quoted.
 - Files that use bun's `#private` field syntax don't parse with stock Zig,
   so the harness can't score them.
 

@@ -449,18 +449,18 @@ test "hashmap-iter-mutation: self.map iterator + self.map mutation — same fiel
 }
 
 test "hashmap-iter-mutation: outer.recv.map mutation vs recv.map iterator — does NOT fire" {
-    // Iterator is on `lockfile.workspace_paths`; mutation is on
-    // `manager.lockfile.workspace_paths` — same two-token suffix but a
-    // different root object.  The old code matched on the `lockfile` prefix
-    // alone and fired a false positive; the fix checks that `lockfile` is NOT
-    // itself preceded by `.`, which would indicate a deeper chain.
+    // Iterator is on `table.entries`; mutation is on
+    // `owner.table.entries` — same two-token suffix but a
+    // different root object.  Matching on the `table` prefix alone is not
+    // enough: `table` must NOT itself be preceded by `.`, which would
+    // indicate a deeper chain.
     const gpa = std.testing.allocator;
     var problems = try testing.runRule(gpa, check,
-        \\pub fn migrate(manager: anytype, lockfile: anytype) void {
-        \\    manager.lockfile.workspace_paths.clearRetainingCapacity();
-        \\    var iter = lockfile.workspace_paths.iterator();
+        \\pub fn merge(owner: anytype, table: anytype) void {
+        \\    owner.table.entries.clearRetainingCapacity();
+        \\    var iter = table.entries.iterator();
         \\    while (iter.next()) |entry| {
-        \\        manager.lockfile.workspace_paths.putAssumeCapacity(entry.key_ptr.*, entry.value_ptr.*);
+        \\        owner.table.entries.putAssumeCapacity(entry.key_ptr.*, entry.value_ptr.*);
         \\    }
         \\}
         \\

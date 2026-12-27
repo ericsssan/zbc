@@ -110,8 +110,8 @@ fn checkBody(
         // Check for a `defer arg.X` statement appearing BEFORE the publish
         // in token order — it fires AFTER publish at function exit, creating
         // the same use-after-publish hazard.
-        //   pub fn notify(this: *T) void {
-        //       defer this.manager.wake();           // ← fires AFTER push
+        //   pub fn finish(this: *T) void {
+        //       defer this.log.flush();              // ← fires AFTER push
         //       this.queue.push(this);               // ← publish
         //   }
         if (findDeferredArgUseBefore(tree, tags, first, m.start, arg)) |tok| {
@@ -272,8 +272,8 @@ fn isConcurrencyChainToken(name: []const u8) bool {
         std.mem.eql(u8, name, "workPool") or
         std.mem.eql(u8, name, "thread_pool") or
         std.mem.eql(u8, name, "threadPool")) return true;
-    // Compound names: `*_queue` / `*Queue` (task_queue, patch_task_queue,
-    // async_network_task_queue, …) are clearly concurrent queues even though
+    // Compound names: `*_queue` / `*Queue` (task_queue, result_queue_list,
+    // …) are clearly concurrent queues even though
     // they don't match the short exact form above.
     if (std.mem.indexOf(u8, name, "queue") != null) return true;
     // Compound pool names: `*_pool` / `*Pool`
@@ -404,10 +404,10 @@ test "publish-then-touch-self: compound queue name (task_queue) caught" {
         // heap-managed Self with task_queue publish then access
         \\const bun = struct { pub fn destroy(x: anytype) void { _ = x; } };
         \\const Self = struct {
-        \\    installer: anytype,
+        \\    ctx: anytype,
         \\    pub fn complete(this: *Self) void {
-        \\        this.installer.task_queue.push(this);
-        \\        this.installer.manager.wake();
+        \\        this.ctx.task_queue.push(this);
+        \\        this.ctx.count += 1;
         \\    }
         \\    pub fn deinit(this: *Self) void { bun.destroy(this); }
         \\};
@@ -418,16 +418,16 @@ test "publish-then-touch-self: compound queue name (task_queue) caught" {
     try std.testing.expectEqualStrings("publish-then-touch-self", problems.items[0].rule_id);
 }
 
-test "publish-then-touch-self: patch_task_queue (compound name) caught" {
+test "publish-then-touch-self: multi-word queue name (ready_job_queue) caught" {
     const gpa = std.testing.allocator;
     var problems = try testing.runRule(gpa, check,
-        // Mirrors patch_install.zig: push on compound queue name
+        // push on a compound queue name with several segments
         \\const bun = struct { pub fn destroy(x: anytype) void { _ = x; } };
         \\const Self = struct {
-        \\    manager: anytype,
+        \\    ctx: anytype,
         \\    pub fn complete(this: *Self) void {
-        \\        this.manager.patch_task_queue.push(this);
-        \\        this.manager.wake();
+        \\        this.ctx.ready_job_queue.push(this);
+        \\        this.ctx.signal();
         \\    }
         \\    pub fn deinit(this: *Self) void { bun.destroy(this); }
         \\};
@@ -440,13 +440,14 @@ test "publish-then-touch-self: patch_task_queue (compound name) caught" {
 test "publish-then-touch-self: defer this.X before push fires after (inline)" {
     const gpa = std.testing.allocator;
     var problems = try testing.runRule(gpa, check,
-        // Mirrors patch_install.zig notify(): defer fires AFTER push at fn exit
+        // The defer runs at fn exit, AFTER the push
         \\const bun = struct { pub fn destroy(x: anytype) void { _ = x; } };
         \\const Self = struct {
-        \\    manager: anytype,
-        \\    pub fn notify(this: *Self) void {
-        \\        defer this.manager.wake();
-        \\        this.manager.patch_task_queue.push(this);
+        \\    log: anytype,
+        \\    ctx: anytype,
+        \\    pub fn finish(this: *Self) void {
+        \\        defer this.log.flush();
+        \\        this.ctx.ready_job_queue.push(this);
         \\    }
         \\    pub fn deinit(this: *Self) void { bun.destroy(this); }
         \\};
@@ -463,10 +464,11 @@ test "publish-then-touch-self: defer this.X before push fires after (block)" {
         // Block-form defer — same hazard
         \\const bun = struct { pub fn destroy(x: anytype) void { _ = x; } };
         \\const Self = struct {
-        \\    manager: anytype,
-        \\    pub fn notify(this: *Self) void {
-        \\        defer { this.manager.wake(); }
-        \\        this.manager.task_queue.push(this);
+        \\    log: anytype,
+        \\    ctx: anytype,
+        \\    pub fn finish(this: *Self) void {
+        \\        defer { this.log.flush(); }
+        \\        this.ctx.task_queue.push(this);
         \\    }
         \\    pub fn deinit(this: *Self) void { bun.destroy(this); }
         \\};
@@ -481,10 +483,10 @@ test "publish-then-touch-self: non-self defer before push doesn't fire" {
     var problems = try testing.runRule(gpa, check,
         // `defer other.cleanup()` — not `this`/`self`, safe
         \\const Self = struct {
-        \\    manager: anytype,
-        \\    pub fn notify(this: *Self, other: anytype) void {
+        \\    ctx: anytype,
+        \\    pub fn finish(this: *Self, other: anytype) void {
         \\        defer other.cleanup();
-        \\        this.manager.task_queue.push(this);
+        \\        this.ctx.task_queue.push(this);
         \\    }
         \\};
         \\
@@ -493,16 +495,16 @@ test "publish-then-touch-self: non-self defer before push doesn't fire" {
     try std.testing.expectEqual(@as(usize, 0), problems.items.len);
 }
 
-test "publish-then-touch-self: type with no self-destructor suppressed (Installer.Task FP)" {
+test "publish-then-touch-self: type with no self-destructor suppressed" {
     const gpa = std.testing.allocator;
     var problems = try testing.runRule(gpa, check,
-        // Mirrors Installer.zig: Task lives in `tasks: []Task` (slice element,
-        // never bun.destroy'd).  No self-freeing method → suppress.
-        \\const Task = struct {
-        \\    installer: anytype,
-        \\    pub fn complete(this: *Task) void {
-        \\        this.installer.task_queue.push(this);
-        \\        this.installer.manager.wake();
+        // Job is never destroyed on its own (e.g. a slice element):
+        // no self-freeing method → suppress.
+        \\const Job = struct {
+        \\    ctx: anytype,
+        \\    pub fn complete(this: *Job) void {
+        \\        this.ctx.task_queue.push(this);
+        \\        this.ctx.count += 1;
         \\    }
         \\};
         \\
@@ -511,19 +513,18 @@ test "publish-then-touch-self: type with no self-destructor suppressed (Installe
     try std.testing.expectEqual(@as(usize, 0), problems.items.len);
 }
 
-test "publish-then-touch-self: type with bun.destroy(this) kept (PatchTask TP)" {
+test "publish-then-touch-self: type with bun.destroy(this) kept" {
     const gpa = std.testing.allocator;
     var problems = try testing.runRule(gpa, check,
-        // Mirrors patch_install.zig: PatchTask is bun.new'd and bun.destroy'd
-        // in deinit() — self-freeing destructor → keep the finding.
+        // Job destroys itself in deinit() → keep the finding.
         \\const bun = struct { pub fn destroy(x: anytype) void { _ = x; } };
-        \\const PatchTask = struct {
-        \\    manager: anytype,
-        \\    pub fn notify(this: *PatchTask) void {
-        \\        this.manager.patch_task_queue.push(this);
-        \\        this.manager.wake();
+        \\const Job = struct {
+        \\    ctx: anytype,
+        \\    pub fn finish(this: *Job) void {
+        \\        this.ctx.ready_job_queue.push(this);
+        \\        this.ctx.signal();
         \\    }
-        \\    pub fn deinit(this: *PatchTask) void {
+        \\    pub fn deinit(this: *Job) void {
         \\        bun.destroy(this);
         \\    }
         \\};

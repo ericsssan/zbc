@@ -1449,8 +1449,7 @@ const Builder = struct {
         if (self.typeBodyHasRefCountMixin(ct)) return null;
         // Self-housed-in-arena: when the destructor body calls
         // `<self>.arena.deinit()`, the type instance very likely
-        // lives inside that arena (a Bun-wide pattern: parser, FS
-        // router, number renamer).  Arena.deinit releases the
+        // lives inside that arena.  Arena.deinit releases the
         // entire arena pool, so `self` is freed transitively —
         // no explicit `allocator.destroy(self)` needed.
         if (self.destructorReleasesOwnArena()) return null;
@@ -1472,7 +1471,7 @@ const Builder = struct {
         // Singleton-accessor pattern: types with `pub [inline] fn
         // get() *Self` (or `instance()` / `getOrNull()`) returning a
         // pointer to the type are conventional process-global
-        // singletons (the canonical `VirtualMachine.get()` shape).
+        // singletons (the canonical `Runtime.get()` shape).
         // Such types are heap-allocated ONCE at startup and live
         // until process exit; the destructor exists for orderly
         // subsystem teardown but doesn't free `self` because there's
@@ -2557,9 +2556,8 @@ const Builder = struct {
             // oven-sh/bun#29422: `this.* = .{ .tag = try ... }` — same
             // partial-write hazard as the field case above, but
             // ONLY when the deref target is itself a tagged union
-            // (not a plain 1-field struct masquerading with `.{ .x
-            // = ... }` syntax — `ErrorResponse.zig` / `NoticeResponse.zig`
-            // FP).  We approximate "tagged union" with a substring
+            // (not a plain 1-field struct, which shares the `.{ .x
+            // = ... }` syntax).  We approximate "tagged union" with a substring
             // scan of the file for `<type_name> = union(` — cheap,
             // accurate for canonical Zig idiom, and only used to
             // suppress FPs on the deref case (the field-of-pointer
@@ -4888,7 +4886,7 @@ const Builder = struct {
     /// stack-local pointer never escapes the frame.  Tokens after
     /// the matched `defer` are compared byte-for-byte against the
     /// source slice for `<recv>.<path>` to honour multi-segment
-    /// paths (`p.fn_only_data_visit.class_name_ref`).
+    /// paths (`p.state.current.name`).
     fn fieldPathRestoredByDefer(
         self: *const Builder,
         recv_name: []const u8,
@@ -4912,8 +4910,8 @@ const Builder = struct {
     ///   2. The fn's CLOSING brace (`fn_body_last`) is within
     ///      K_TAIL_TOKENS of the matched call's `)`.
     /// Both bounds are deliberately tight — this is the
-    /// "install-then-run-then-return" idiom (e.g. test_command.zig's
-    /// `vm_.arena = &arena; vm_.runWithAPILock(...);`), NOT the
+    /// "install-then-run-then-return" idiom (e.g.
+    /// `ctx.arena = &arena; ctx.run(...);`), NOT the
     /// "install-then-process-then-return" pattern which has too much
     /// code between the call and fn end to be confidently bounded.
     fn installIsScopeBoundedByCall(
@@ -5312,7 +5310,7 @@ const Builder = struct {
     /// to detect that the named type is declared as a tagged union
     /// (`union(enum)` or `union(SomeEnum)`).  Used by
     /// `maybePartialUnionWrite` to suppress FPs on 1-field plain
-    /// structs (`const NoticeResponse = struct { messages: ... };`
+    /// structs (`const Response = struct { messages: ... };`
     /// — `this.* = .{ .messages = try ... }` looks identical to a
     /// union literal but is just a struct init, no tag-write
     /// hazard).  Substring match is accurate for canonical Zig

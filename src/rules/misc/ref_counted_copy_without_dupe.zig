@@ -35,10 +35,10 @@
 //!     Fire at t+1.
 //!
 //!   Evidence requirement eliminates value-type false positives:
-//!     `Ref = packed struct(u64)` (bun's symbol-table index) has no
-//!     `.ref()`, `.clone()`, `.deinit()` etc. — it is never evidenced.
-//!     WTF::String (`name`, `str`) has `.dupeRef()` and `.deinit()` call
-//!     sites in the same file — it is evidenced and correctly fires.
+//!     a `Ref = packed struct(u64)` index handle has no `.ref()`,
+//!     `.clone()`, `.deinit()` etc. — it is never evidenced.  A string
+//!     field with `.dupeRef()` and `.deinit()` call sites in the same
+//!     file is evidenced and fires.
 
 const std = @import("std");
 const Ast = std.zig.Ast;

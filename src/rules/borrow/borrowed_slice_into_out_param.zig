@@ -97,8 +97,8 @@ fn checkFn(
 
     // Pointer params — bindings with .param origin whose declared
     // type starts with `*` or `?*`.  We also record each pointer
-    // param's CONTAINER TYPE NAME (e.g. "PackageInstall" for
-    // `this: *PackageInstall`) so writes through it can be
+    // param's CONTAINER TYPE NAME (e.g. "Job" for
+    // `this: *Job`) so writes through it can be
     // type-checked against the file model — a write to a primitive
     // field (`this.file_count: usize = ...`) can't carry a borrowed
     // slice and must not fire.
@@ -193,9 +193,8 @@ fn scanWrites(
         // Type-aware LHS check: when the write is `<out>.<field> = ...`
         // and we can resolve <field>'s declared type via the FileModel,
         // skip primitive-typed fields (`usize` / `u32` / `bool` /
-        // etc.) — those can't hold a borrowed slice.  The audit
-        // showed many FPs of the form `this.file_count =
-        // FileCopier.copy(subdir, ...);` where the RHS just mentions
+        // etc.) — those can't hold a borrowed slice.  This covers
+        // `this.count = copy(dir, ...);`, where the RHS just mentions
         // a deferred name as a CALL ARG (the call returns a primitive).
         if (w.start + 2 <= last and tags[w.start + 1] == .period and tags[w.start + 2] == .identifier) {
             const field_name = tree.tokenSlice(w.start + 2);
@@ -263,7 +262,7 @@ fn scanWrites(
         // switch is BRANCHING on; the arms build the result from the
         // unpacked union payloads, not from the slice.  Common shape
         // around connect/dispatch APIs:
-        //   `this.socket = switch (group.connect(..., hostz, ...)) {
+        //   `this.socket = switch (group.connect(..., host, ...)) {
         //        .failed => return error..., .socket => |s| ..., }`
         // Net effect: the deferred slice is transient (lives only
         // through the call), and the out-param holds independent
@@ -273,10 +272,9 @@ fn scanWrites(
         // RHS as an argument to some call, but the called function
         // provably doesn't embed THAT SPECIFIC param in its returns
         // (even if it embeds other params).  Handles the shape:
-        //   `ret.* = ok(transpileSourceCode(..., referrer_slice.slice(), ...))`
-        // where `input_specifier` (a different param) appears in
-        // transpileSourceCode's returns but `referrer` (param at the
-        // deferred-arg position) does not.
+        //   `ret.* = ok(build(..., tmp.slice(), ...))`
+        // where a different param appears in `build`'s returns but the
+        // param at the deferred-arg position does not.
         if (rhsCallArgNotEmbeddedInResult(tree, cache, w.end + 1, sc - 1, dn)) continue;
         try report(gpa, problems, tree, w.start, out_name, dn);
     }
@@ -460,8 +458,8 @@ fn rhsContainsCopyingCall(tree: *const Ast, start: Ast.TokenIndex, end: Ast.Toke
         const m = tree.tokenSlice(t + 1);
         if (isCopyingMethodName(m)) return true;
         // Singleton-store .append pattern: `<X>.<...>.instance.append(`
-        // — Bun's `FileSystem.DirnameStore.instance.append(T, slice)`
-        // dupes the slice into the static store.  Recognising the
+        // — a process-wide store's `Store.instance.append(T, slice)`
+        // dupes the slice into static storage.  Recognising the
         // `.instance.append(` shape catches the canonical case
         // without broadening `.append` (which is also used by
         // ArrayList for non-duping appends).
@@ -552,9 +550,9 @@ fn findDeferredArgIdx(
 /// per-param `result_params_in_return` bitmask from FnSummary.
 ///
 /// Handles the shape:
-///   `ret.* = ok(transpileSourceCode(..., referrer_slice.slice(), ...))`
-/// where `transpileSourceCode` stores `input_specifier` (a different
-/// param) in its returns but NOT `referrer` — the deferred arg's param.
+///   `ret.* = ok(build(..., tmp.slice(), ...))`
+/// where `build` stores a different param in its returns but NOT the
+/// deferred arg's param.
 fn rhsCallArgNotEmbeddedInResult(
     tree: *const Ast,
     cache: *file_cache_mod.FileCache,
@@ -604,7 +602,7 @@ fn rhsCallArgNotEmbeddedInResult(
 /// or `<X>.new(...)` call whose args include an allocator token —
 /// strong heuristic that the constructor dupes its non-allocator
 /// args via that allocator (canonical Bun pattern:
-/// `ResolveMessage.create(global, allocator, msg, slice)` does
+/// `Message.create(global, allocator, msg, slice)` does
 /// `allocator.dupe(u8, slice)` internally).  Cross-fn dupe
 /// inference without an actual cross-fn lookup: the presence of
 /// an allocator in the call shape is the signal.
@@ -1042,25 +1040,25 @@ test "*@This() pointer param resolves field type via containing struct" {
 }
 
 test "self-recursive fn: param only in recursive return — does NOT fire" {
-    // A fn tail-recurses passing `referrer` along:
-    //   `return transpile(... referrer ...)`
-    // The non-recursive returns don't embed `referrer` in the result.
+    // A fn tail-recurses passing `name` along:
+    //   `return build(... name ...)`
+    // The non-recursive returns don't embed `name` in the result.
     // `result_independent_of_args` used to return false because it saw
-    // `referrer` in the recursive-return expression; now self-recursive
+    // `name` in the recursive-return expression; now self-recursive
     // returns are skipped, so the rule correctly suppresses the finding.
     try testing.expectNoFire(check,
         \\const std = @import("std");
         \\const Result = struct { code: []const u8 };
-        \\pub fn transpile(
+        \\pub fn build(
         \\    allocator: std.mem.Allocator,
         \\    source: []const u8,
-        \\    referrer: []const u8,
+        \\    name: []const u8,
         \\    ret: *Result,
         \\) error{Invalid}!void {
         \\    var slice = std.ArrayList(u8).init(allocator);
         \\    defer slice.deinit();
         \\    if (source.len == 0) {
-        \\        return transpile(allocator, referrer, referrer, ret);
+        \\        return build(allocator, name, name, ret);
         \\    }
         \\    ret.* = Result{ .code = "ok" };
         \\}
@@ -1068,22 +1066,19 @@ test "self-recursive fn: param only in recursive return — does NOT fire" {
 }
 
 test "deferred arg not embedded even when other param is — does NOT fire" {
-    // Mirrors bun's Bun__transpileFile / Bun__transpileVirtualModule:
-    //   `referrer_slice` is passed as `referrer` to `transpileSourceCode`,
-    //   but `transpileSourceCode` embeds `other` (a different param) in its
-    //   returns, not `referrer`.  The old code misfired because
-    //   `result_independent_of_args` was false (because `other` appeared in
-    //   returns); the per-param bitmask now correctly distinguishes which
-    //   specific arg is embedded.
+    // A deferred slice is passed as `name` to `build`, but `build` embeds
+    // `other` (a different param) in its returns, not `name`.
+    // `result_independent_of_args` is false here (`other` appears in the
+    // returns), so the per-param bitmask decides which arg is embedded.
     try testing.expectNoFire(check,
         \\const std = @import("std");
         \\const Result = struct { label: []const u8 };
-        \\fn transpile(
-        \\    referrer: []const u8,
+        \\fn build(
+        \\    name: []const u8,
         \\    other: []const u8,
         \\) Result {
         \\    // `other` appears in the return — makes function NOT
-        \\    // result-independent overall — but `referrer` does NOT.
+        \\    // result-independent overall — but `name` does NOT.
         \\    return Result{ .label = other };
         \\}
         \\pub fn caller(
@@ -1094,9 +1089,9 @@ test "deferred arg not embedded even when other param is — does NOT fire" {
         \\) void {
         \\    var slice = std.ArrayList(u8).init(alloc);
         \\    defer slice.deinit();
-        \\    // slice.items is passed as `referrer` — which is NOT embedded
-        \\    // in transpile's return (only `other` is).
-        \\    ret.* = transpile(slice.items, other);
+        \\    // slice.items is passed as `name` — which is NOT embedded
+        \\    // in build's return (only `other` is).
+        \\    ret.* = build(slice.items, other);
         \\}
     );
 }
@@ -1107,13 +1102,13 @@ test "deferred arg IS the embedded param — fires" {
     try testing.expectFires(check, R,
         \\const std = @import("std");
         \\const Result = struct { label: []const u8 };
-        \\fn transpile(
-        \\    referrer: []const u8,
+        \\fn build(
+        \\    name: []const u8,
         \\    other: []const u8,
         \\) Result {
         \\    _ = other;
-        \\    // `referrer` IS embedded in the return.
-        \\    return Result{ .label = referrer };
+        \\    // `name` IS embedded in the return.
+        \\    return Result{ .label = name };
         \\}
         \\pub fn caller(
         \\    alloc: std.mem.Allocator,
@@ -1122,9 +1117,9 @@ test "deferred arg IS the embedded param — fires" {
         \\) void {
         \\    var slice = std.ArrayList(u8).init(alloc);
         \\    defer slice.deinit();
-        \\    // slice.items is passed as `referrer` — which IS embedded
-        \\    // in transpile's return — so this must fire.
-        \\    ret.* = transpile(slice.items, other);
+        \\    // slice.items is passed as `name` — which IS embedded
+        \\    // in build's return — so this must fire.
+        \\    ret.* = build(slice.items, other);
         \\}
     );
 }
