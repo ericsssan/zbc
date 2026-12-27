@@ -5197,3 +5197,34 @@ test "index-minus-one-without-zero-guard: a labelled switch may remove any numbe
         "const v = sw: switch (k) {\n0 => 0,\nelse => s.pop().?,\n};\n" ++
         "if (v == 0) continue;\n_ = s.items[s.items.len - 1];\n}");
 }
+
+test "index-minus-one-without-zero-guard: a later `continue` removal does not move the position back" {
+    const top = "if (s.items.len == 0) break;\n";
+    const use = "_ = s.items[s.items.len - 1];\n";
+    const maybe = "if (j()) log(s.items[0]);\n";
+    const both = "if (s.items.len > 0 and s.items[0] == 1) log(1);\n";
+    const leave = "{\n_ = s.pop();\ncontinue :outer;\n}";
+    const arm = "check() catch " ++ leave ++ ";\n";
+    const removals = [_][]const u8{
+        arm,
+        "switch (k) {\n0 => " ++ leave ++ ",\nelse => {},\n}\n",
+        "if (k == 0) {\ndefer _ = s.pop();\ncontinue :outer;\n}\n",
+    };
+    // What precedes the inner loop need not have run, or may be stale.
+    inline for (.{ maybe, both }) |before| {
+        inline for (removals) |removal| {
+            try expectLast(true, "outer: while (next()) {\n" ++ before ++ "while (next()) {\n" ++ use ++ removal ++
+                "}\n}");
+        }
+        try expectLast(true, "outer: for (xs) |_| {\n" ++ before ++ "for (ys) |_| {\n" ++ use ++ arm ++ "}\n}");
+        try expectLast(true, "outer: while (next()) {\n" ++ before ++ "while (s.items[s.items.len - 1] != 0) {\n" ++
+            arm ++ "}\n}");
+        // Three loops deep.
+        try expectLast(true, "mid: while (next()) {\nouter: while (next()) {\n" ++ before ++ "while (next()) {\n" ++
+            use ++ arm ++ "}\n}\n}");
+        try expectLast(true, "while (next()) {\nouter: while (next()) {\n" ++ before ++ "while (next()) {\n" ++
+            use ++ arm ++ "}\n}\n}");
+    }
+    // A guard at the top of the outer loop covers the next pass.
+    try expectLast(false, "outer: while (next()) {\n" ++ top ++ "while (next()) {\n" ++ use ++ arm ++ "}\n}");
+}

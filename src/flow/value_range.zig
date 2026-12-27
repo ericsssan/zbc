@@ -2498,10 +2498,6 @@ pub const Shrinks = struct {
         }
         for (shrinks[split..]) |t| {
             if (t == use or index.leavesBefore(t, use)) continue;
-            if (index.continuesPast(t, use)) |loop| {
-                if (out == null or loop.first > out.?) out = loop.first;
-                continue;
-            }
             // The innermost loop around both starts last.
             var loop = index.loops.at(use);
             while (loop) |span| {
