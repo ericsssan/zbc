@@ -28,6 +28,7 @@ const tokens = @import("../ast/tokens.zig");
 const zls_resolver_mod = @import("../type_resolver.zig");
 const project_cache_mod = @import("project_cache.zig");
 const cfg_builder_mod = @import("../flow/cfg_builder.zig");
+const value_range = @import("../flow/value_range.zig");
 
 pub const FileCache = struct {
     gpa: std.mem.Allocator,
@@ -64,6 +65,8 @@ pub const FileCache = struct {
     /// starts.  Shared across all function analyses in this file so
     /// cfg_builder's buildLineOffsets() runs at most once per file.
     line_offsets: []const u32 = &.{},
+    /// Built by the value-range oracle on its first container-const query.
+    positive_consts: ?value_range.PositiveConsts = null,
     /// True for the throwaway cache `summaryByMethodCrossFile` builds
     /// over a foreign file to resolve that file's own transitive takes.
     /// Such a cache never builds another one, which caps the nesting of
@@ -278,6 +281,7 @@ pub const FileCache = struct {
     pub fn deinit(self: *FileCache) void {
         if (self.line_offsets.len > 0) self.gpa.free(self.line_offsets);
         if (self.file_model) |*m| m.deinit();
+        if (self.positive_consts) |*c| c.deinit(self.gpa);
         if (self.summary_arena) |*a| a.deinit();
         var it = self.bindings.valueIterator();
         while (it.next()) |b| b.deinit();

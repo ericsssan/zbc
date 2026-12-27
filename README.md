@@ -18,7 +18,7 @@ Known limits, all tracked in the open:
 - Rules miss bugs. On zbc's own labeled fixtures, recall is 96.8%
   (61 of 63) and precision 100% (no false positives); these are the
   cases the rules were written for. On the pinned 46-file external
-  sample, 19 of 40 scored findings were correct (47.5% precision), and
+  sample, 19 of 34 scored findings were correct (55.9% precision), and
   zbc found 19 of 31 labeled bugs (61.3% recall). The sample is too small
   and too skewed to infer overall accuracy. The two fixture
   misses are the original
@@ -27,10 +27,10 @@ Known limits, all tracked in the open:
   read by another function, and zbc does not follow calls for this rule
   yet ([#20](https://github.com/ericsssan/zbc/issues/20),
   [`tools/metrics`](tools/metrics/README.md)).
-- Some guards are not understood. For example, a dominating
-  `std.debug.assert(x >= 1)` does not count as a zero guard for
-  `index-minus-one-without-zero-guard`
-  ([#47](https://github.com/ericsssan/zbc/issues/47)).
+- Some guards are not understood. For example,
+  `index-minus-one-without-zero-guard` drops a zero guard on a global or a
+  field when a `defer` between the guard and the subscript makes a call,
+  although that call runs later.
 
 Proof-based verification establishes that a property holds on every
 path. zbc only flags paths that look wrong, so treat its output as a
