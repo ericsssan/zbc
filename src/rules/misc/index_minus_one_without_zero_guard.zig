@@ -20,6 +20,10 @@
 //!
 //! Suppression:
 //!
+//!   The value-range oracle (`flow/value_range.zig`, which documents its facts)
+//!   answers for guards, asserts, container constants, copied lengths and
+//!   `.len +=` growth.  The token checks below run alongside it.
+//!
 //!   1. Same-expression `and`-guard (window 15): `GUARD_IDENT (> N | >= N | !=) 0
 //!      keyword_and` immediately before the array identifier.
 //!      Covers `x > 0`, `x >= 1`, `x > 1`, `x != 0` and buf[x - 1]`.
@@ -255,9 +259,6 @@ pub fn check(
             const stmts = tree.blockStatements(&block_buf, node) orelse continue;
             if (stmts.len < 2) continue;
             for (stmts[0 .. stmts.len - 1], stmts[1..]) |previous, next| {
-                if (lastElementAfterLengthIncrement(tree, previous, next)) |bracket| {
-                    try adjacent_proven.put(gpa, bracket, {});
-                }
                 try collectAfterElementAccess(gpa, tree, previous, next, &adjacent_proven);
             }
         }
@@ -268,40 +269,6 @@ pub fn check(
     while (fns.next(&proto_buf)) |fn_entry| {
         try checkBody(gpa, tree, fn_entry.body, problems, &ctx, cache, &ident_nodes, &adjacent_proven);
     }
-}
-
-/// A direct return of the last element (or its address) immediately after
-/// `receiver.field.len += 1` observes the incremented slice length. The
-/// matching subscript makes `.len` a slice length, and plain addition can
-/// only reach the next statement without overflowing. Adjacent statements
-/// in one block exclude conditional increments and intervening mutations.
-fn lastElementAfterLengthIncrement(
-    tree: *const Ast,
-    previous: Ast.Node.Index,
-    next: Ast.Node.Index,
-) ?Ast.TokenIndex {
-    if (tree.nodeTag(previous) != .assign_add or tree.nodeTag(next) != .@"return") return null;
-    const lhs, const addend = tree.nodeData(previous).node_and_node;
-    if (tree.nodeTag(addend) != .number_literal or !std.mem.eql(u8, tree.getNodeSource(addend), "1")) return null;
-
-    const operand = tree.nodeData(next).opt_node.unwrap() orelse return null;
-    const access = if (tree.nodeTag(operand) == .address_of) tree.nodeData(operand).node else operand;
-    if (tree.nodeTag(access) != .array_access) return null;
-    const slice, const index = tree.nodeData(access).node_and_node;
-    if (tree.nodeTag(slice) != .field_access or tree.nodeTag(index) != .sub) return null;
-    const root, _ = tree.nodeData(slice).node_and_token;
-    if (tree.nodeTag(root) != .identifier) return null;
-
-    const length, const subtrahend = tree.nodeData(index).node_and_node;
-    if (tree.nodeTag(subtrahend) != .number_literal or !std.mem.eql(u8, tree.getNodeSource(subtrahend), "1")) return null;
-    const slice_source = tree.getNodeSource(slice);
-    for ([_]Ast.Node.Index{ lhs, length }) |field| {
-        if (tree.nodeTag(field) != .field_access) return null;
-        const base, const name = tree.nodeData(field).node_and_token;
-        if (!std.mem.eql(u8, tree.tokenSlice(name), "len") or
-            !std.mem.eql(u8, tree.getNodeSource(base), slice_source)) return null;
-    }
-    return tree.nodeMainToken(access);
 }
 
 /// `const x = c[k];` or `c[k] = v;` only completes when `k` is in bounds, so
@@ -4656,5 +4623,95 @@ test "index-minus-one-without-zero-guard: element access that does not prove non
         \\        return head + @atomicRmw(usize, &self.bytes.len, .Xchg, 0, .seq_cst) + self.bytes[self.bytes.len - 1];
         \\    }
         \\};
+    );
+}
+
+test "index-minus-one-without-zero-guard: positive container const is nonzero" {
+    try testing.expectNoFire(check,
+        \\const page_len: usize = 64;
+        \\fn last(buf: []u8) u8 {
+        \\    return buf[page_len - 1];
+        \\}
+    );
+    try testing.expectNoFire(check,
+        \\const Pool = struct {
+        \\    const len = 0x10;
+        \\    fn last(buf: []u8) u8 {
+        \\        return buf[len - 1];
+        \\    }
+        \\};
+    );
+    // Zero, `var`, and a const of a container that does not enclose the use.
+    try testing.expectFires(check, R,
+        \\var page_len: usize = 64;
+        \\fn last(buf: []u8) u8 {
+        \\    return buf[page_len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\const page_len: usize = 0;
+        \\fn last(buf: []u8) u8 {
+        \\    return buf[page_len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\const Other = struct { const n = 4; };
+        \\fn last(buf: []u8, n: usize) u8 {
+        \\    return buf[n - 1];
+        \\}
+    );
+}
+
+test "index-minus-one-without-zero-guard: copy of a non-empty slice is non-empty" {
+    try testing.expectNoFire(check,
+        \\fn last(msg: Msg) u8 {
+        \\    if (msg.head.fields.len >= 3) {
+        \\        const ps = msg.head.fields;
+        \\        return ps[ps.len - 1];
+        \\    }
+        \\    return 0;
+        \\}
+    );
+    // Guard on a different path.
+    try testing.expectFires(check, R,
+        \\fn last(msg: Msg) u8 {
+        \\    if (msg.head.extra.len >= 3) {
+        \\        const ps = msg.head.fields;
+        \\        return ps[ps.len - 1];
+        \\    }
+        \\    return 0;
+        \\}
+    );
+    // The copy is re-sliced.
+    try testing.expectFires(check, R,
+        \\fn last(msg: Msg, n: usize) u8 {
+        \\    if (msg.fields.len == 0) return 0;
+        \\    var ps = msg.fields;
+        \\    ps = ps[n..];
+        \\    return ps[ps.len - 1];
+        \\}
+    );
+}
+
+test "index-minus-one-without-zero-guard: length growth proves the next statement" {
+    try testing.expectNoFire(check,
+        \\fn push(q: *Queue, elem: u8) void {
+        \\    q.items.len += 1;
+        \\    q.items[q.items.len - 1] = elem;
+        \\}
+    );
+    // A call may shrink the slice, before the statement or inside it.
+    try testing.expectFires(check, R,
+        \\fn push(q: *Queue, elem: u8) void {
+        \\    q.items.len += 1;
+        \\    q.clear();
+        \\    q.items[q.items.len - 1] = elem;
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\fn push(q: *Queue) void {
+        \\    q.items.len += 1;
+        \\    q.items[q.items.len - 1] = q.takeAll();
+        \\}
     );
 }

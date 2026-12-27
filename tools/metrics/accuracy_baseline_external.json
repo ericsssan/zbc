@@ -9,9 +9,9 @@
   },
   "overall": {
     "tp": 19,
-    "fp": 21,
+    "fp": 14,
     "fn": 12,
-    "precision": 0.475,
+    "precision": 0.5758,
     "recall": 0.6129
   },
   "rules": {
@@ -94,7 +94,7 @@
     },
     "index-minus-one-without-zero-guard": {
       "tp": 0,
-      "fp": 18,
+      "fp": 11,
       "fn": 0,
       "precision": 0.0,
       "recall": null

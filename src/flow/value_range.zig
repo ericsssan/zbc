@@ -32,8 +32,17 @@
 //! Container facts: refined inside arms by `c.len > 0` / `!= 0` / `>= 1` /
 //!                  `0 < c.len` (+ `== 0` else duals); dropped when `c` is
 //!                  mutated (append/insert/resize/clear/pop/remove/… or
-//!                  reassigned).  Never added by straight-line code (growth is
-//!                  not tracked) — only guards establish non-emptiness.
+//!                  reassigned).  Guards establish non-emptiness; two forms of
+//!                  straight-line code carry or create it (below).  Growth
+//!                  through methods (`append`, …) is not tracked.
+//! Container const: `const N = <positive int literal>;` declared in a container
+//!                  around the use makes `N` nonzero.  Zig forbids shadowing,
+//!                  so the bare name `N` there can only mean that declaration.
+//! Copied length:   `const s = a.b;` with `a.b` non-empty makes `s` non-empty.
+//! Length growth:   after `c.len += <positive int literal>`, `c` is non-empty
+//!                  (`+=` overflow is illegal behaviour, so it cannot wrap).
+//!                  Kept for the next statement only, and only if that
+//!                  statement makes no call that could shrink `c`.
 
 const std = @import("std");
 const Ast = std.zig.Ast;
@@ -428,7 +437,34 @@ pub fn provesNonzero(
     use_token: Ast.TokenIndex,
     cache: ?*file_cache_mod.FileCache,
 ) bool {
+    if (enclosingConstIsPositive(tree, target, use_token)) return true;
     return run(gpa, tree, body_node, .nonzero_scalar, target, use_token, 0, cache);
+}
+
+/// Is `name` a `const` bound to a positive integer literal by a container that
+/// encloses `use_token`?
+fn enclosingConstIsPositive(tree: *const Ast, name: []const u8, use_token: Ast.TokenIndex) bool {
+    if (declaresPositiveConst(tree, tree.rootDecls(), name)) return true;
+    var i: u32 = 1;
+    while (i < tree.nodes.len) : (i += 1) {
+        const node: Ast.Node.Index = @enumFromInt(i);
+        var buf: [2]Ast.Node.Index = undefined;
+        const container = tree.fullContainerDecl(&buf, node) orelse continue;
+        if (use_token < tree.firstToken(node) or use_token > tree.lastToken(node)) continue;
+        if (declaresPositiveConst(tree, container.ast.members, name)) return true;
+    }
+    return false;
+}
+
+fn declaresPositiveConst(tree: *const Ast, members: []const Ast.Node.Index, name: []const u8) bool {
+    for (members) |member| {
+        const decl = tree.fullVarDecl(member) orelse continue;
+        if (tree.tokenTag(decl.ast.mut_token) != .keyword_const) continue;
+        if (!std.mem.eql(u8, tree.tokenSlice(decl.ast.mut_token + 1), name)) continue;
+        const init_node = decl.ast.init_node.unwrap() orelse continue;
+        if (isPositiveIntLiteral(tree, init_node)) return true;
+    }
+    return false;
 }
 
 /// Is container `target` (a source-spelling like "arr" or "self.items")
@@ -581,13 +617,27 @@ fn blockHasLocalBreak(tree: *const Ast, node: Ast.Node.Index) bool {
 }
 
 fn analyzeSeq(o: *Oracle, stmts: []const Ast.Node.Index, st: *State) error{OutOfMemory}!Flow {
-    for (stmts) |s| {
+    for (stmts, 0..) |s, i| {
+        if (i > 0 and o.tokenInNode(s)) try applyLengthGrowth(o, stmts[i - 1], s, st);
         const flow = try analyzeNode(o, s, st);
         if (flow.answer != null) return flow;
         if (flow.diverged) return flow;
         dropNonLocalScalarAtCall(o, s, st);
     }
     return .{};
+}
+
+/// Record the container target as non-empty when `previous` is
+/// `target.len += <positive literal>` and `next`, which holds the use, makes no
+/// call.
+fn applyLengthGrowth(o: *Oracle, previous: Ast.Node.Index, next: Ast.Node.Index, st: *State) error{OutOfMemory}!void {
+    const tree = o.tree;
+    if (o.query == .nonzero_scalar or tree.nodeTag(previous) != .assign_add) return;
+    const lhs, const addend = tree.nodeData(previous).node_and_node;
+    const path = lenContainerPath(o, lhs) orelse return;
+    if (!std.mem.eql(u8, path, o.target) or !isPositiveIntLiteral(tree, addend)) return;
+    if (callInTokens(tree, tree.firstToken(next), tree.lastToken(next) + 1)) return;
+    try st.containers.add(o.gpa, o.target);
 }
 
 /// Is the scalar target non-local — a global, a field path (`self.n`), or an
@@ -657,6 +707,8 @@ fn analyzeVarDecl(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemor
     // guard on `name` later proves the path non-zero (see argProvablyNonzero).
     if (fieldPathSrc(o, init_node)) |psrc| {
         try st.addValueAlias(o.gpa, .{ .local = name, .path = psrc });
+        // A copy of a non-empty slice has the same length.
+        if (st.containers.contains(psrc)) try st.containers.add(o.gpa, name);
     }
     // Cross-fn: `const name = callee(arg)` where `callee` provably returns a
     // non-zero value given a non-zero argument (e.g. ceil-division `numMasks`),

@@ -6,6 +6,7 @@ All notable changes to this project are documented here. Versions follow [Semant
 
 ### Fixed
 
+- Index-minus-one: the value-range analysis now proves three more cases, which removes some false positives: a positive integer literal `const` of an enclosing container, a copy of a slice already known to be non-empty, and `slice.len += <positive literal>` followed directly by the access ([#23](https://github.com/ericsssan/zbc/issues/23)).
 - Index-minus-one: an element access in the previous statement now counts as proof that a slice without a sentinel is not empty, which removes some false positives ([#43](https://github.com/ericsssan/zbc/issues/43)).
 - A file with syntax errors is no longer reported as clean: each parse error is a `parse-error` diagnostic at its file:line:col (in every output format, including SARIF) and zbc exits 1; no other rules run on a file that does not parse ([#42](https://github.com/ericsssan/zbc/issues/42)).
 - Index-minus-one: the token guards no longer fail open on an empty-body zero check (`if (n == 0) {}`), a subscript inside a tautological guard's own arm (`if (n != 0 or n == 0) return buf[n - 1];`), an `and` guard whose subscript sits beyond an `or` or outside its group (`assert((n != 0 and q) or q)`, `if (q or (n > 0 and q))`), or a `break :blk` out of a labelled block; value-range tests now cover `!`, the `or` then-arm join and the `and` else-arm join ([#63](https://github.com/ericsssan/zbc/issues/63)).

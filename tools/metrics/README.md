@@ -297,7 +297,7 @@ dies with the frame. Both lists are tracked in #41.
 
 | Run | TP | FP | FN | precision | recall |
 |---|---:|---:|---:|---:|---:|
-| Current baseline | 19 | 21 | 12 | 47.5% | 61.3% |
+| Current baseline | 19 | 14 | 12 | 57.6% | 61.3% |
 | Ten files, before this sample grew | 4 | 2 | 2 | 66.7% | 66.7% |
 | First sample (`b72e5dd`) | 4 | 8 | 2 | 33.3% | 66.7% |
 
