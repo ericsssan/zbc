@@ -1747,7 +1747,7 @@ fn dropLoopMutated(o: *Oracle, loop_node: Ast.Node.Index, st: *State) error{OutO
         if (!isAssignOp(tags[t + 1])) continue;
         if (tags[t + 1] != .plus_equal) st.forgetScalar(tree.tokenSlice(t));
     }
-    dropContainersMutatedInTokens(try o.scan(), first, last, st);
+    try dropContainersMutatedInTokens(try o.scan(), first, last, st);
 }
 
 /// What a token range can do to the length of a container.
@@ -1863,16 +1863,22 @@ pub const FlowIndex = struct {
     loops: Layer = .{},
     /// Blocks that end in a `continue` of a loop.
     continuing: Layer = .{},
+    /// Filled on demand by `isFixedArray`.
+    arrays: *ArrayCache,
 
     pub fn deinit(self: *FlowIndex, gpa: std.mem.Allocator) void {
         self.leaving.deinit(gpa);
         self.defers.deinit(gpa);
         self.loops.deinit(gpa);
         self.continuing.deinit(gpa);
+        self.arrays.arena.deinit();
+        gpa.destroy(self.arrays);
     }
 
     pub fn build(gpa: std.mem.Allocator, tree: *const Ast) error{OutOfMemory}!FlowIndex {
-        var out: FlowIndex = .{};
+        const arrays = try gpa.create(ArrayCache);
+        arrays.* = .{ .arena = .init(gpa) };
+        var out: FlowIndex = .{ .arrays = arrays };
         errdefer out.deinit(gpa);
         var i: u32 = 1;
         while (i < tree.nodes.len) : (i += 1) {
@@ -1916,6 +1922,9 @@ pub const FlowIndex = struct {
         const end = stmts[stmts.len - 1];
         switch (tree.nodeTag(end)) {
             .@"continue" => {
+                // Only a `continue` of a switch takes an operand.  One inside
+                // the operand may continue a loop, so it names no block here.
+                if (tree.nodeData(end).opt_token_and_opt_node[1] != .none) return;
                 const out = pastLastJump(tree, span, tree.firstToken(end));
                 return self.continuing.spans.append(gpa, out);
             },
@@ -1968,6 +1977,41 @@ pub const FlowIndex = struct {
         }
     }
 
+    /// Is `path`, as written at `at`, declared as an array `[N]T`, or a
+    /// pointer to one?  Its length cannot change.  A name is looked up in the
+    /// function around `body`, then among the container declarations.  A field
+    /// (`s.buf`) is looked up in the struct that the declared type of `s`
+    /// names, in this file, taking the declarations of `s` in scope at `at`.
+    fn isFixedArray(
+        self: *const FlowIndex,
+        tree: *const Ast,
+        body: Ast.Node.Index,
+        path: []const u8,
+        at: Ast.TokenIndex,
+    ) error{OutOfMemory}!bool {
+        const arena = self.arrays.arena.allocator();
+        const function = try self.arrays.functions.getOrPut(arena, body);
+        if (!function.found_existing) function.value_ptr.* = .empty;
+        const entry = function.value_ptr.get(path) orelse new: {
+            const made = try arrayEntry(arena, tree, body, path);
+            try function.value_ptr.put(arena, try arena.dupe(u8, path), made);
+            break :new made;
+        };
+        switch (entry) {
+            .name => |array| return array,
+            .field => |decls| {
+                var out = false;
+                for (decls) |decl| {
+                    if (decl.at >= at) break;
+                    if (at > decl.end) continue;
+                    if (!decl.array) return false;
+                    out = true;
+                }
+                return out;
+            },
+        }
+    }
+
     /// Is `t` on a path that leaves the function without reaching `use`?
     fn leavesBefore(self: *const FlowIndex, t: Ast.TokenIndex, use: Ast.TokenIndex) bool {
         const span = self.leaving.at(t) orelse return false;
@@ -2017,7 +2061,12 @@ const Scan = struct {
 /// (`s.pop()` for `s.items`), a write to it or through a parent, or `&` of
 /// either passed to a call.  Paths that leave before the use do not count,
 /// nor does a `continue` path when the range is inside the loop it continues.
-fn mutationIn(scan: Scan, first: Ast.TokenIndex, last: Ast.TokenIndex, path: []const u8) Mutation {
+fn mutationIn(
+    scan: Scan,
+    first: Ast.TokenIndex,
+    last: Ast.TokenIndex,
+    path: []const u8,
+) error{OutOfMemory}!Mutation {
     const tree = scan.tree;
     const tags = tree.tokens.items(.tag);
     var out: Mutation = .none;
@@ -2036,8 +2085,8 @@ fn mutationIn(scan: Scan, first: Ast.TokenIndex, last: Ast.TokenIndex, path: []c
             const after = matchPathTokens(tree, t, last, path[0..end]) orelse continue;
             if (after > last) break;
             if (isPointerArgument(tags, t, after)) {
-                if (!isFixedArray(tree, scan.body, path, t) and
-                    !isFixedArray(tree, scan.body, path, scan.use)) out = out.then(.unknown);
+                if (!try scan.index.isFixedArray(tree, scan.body, path, t) and
+                    !try scan.index.isFixedArray(tree, scan.body, path, scan.use)) out = out.then(.unknown);
                 continue;
             }
             out = out.then(mutationAt(tree, t, after, last, end == path.len));
@@ -2105,46 +2154,80 @@ fn isPointerArgument(tags: []const std.zig.Token.Tag, t: Ast.TokenIndex, after: 
     return false;
 }
 
-/// Is `path`, as written at `at`, declared as an array `[N]T`, or a pointer
-/// to one?  Its length cannot change.  A name is looked up in the function
-/// around `body`, then among the container declarations.  A field (`s.buf`) is
-/// looked up in the struct that the declared type of `s` names, in this file,
-/// taking the declaration of `s` that is in scope at `at`.
-fn isFixedArray(tree: *const Ast, body: Ast.Node.Index, path: []const u8, at: Ast.TokenIndex) bool {
+/// What the declarations say about one path in one function, read once.
+const ArrayCache = struct {
+    arena: std.heap.ArenaAllocator,
+    functions: std.AutoHashMapUnmanaged(Ast.Node.Index, std.StringHashMapUnmanaged(Entry)) = .empty,
+
+    const Entry = union(enum) {
+        /// A name: the same answer wherever it is written.
+        name: bool,
+        /// A field: the declarations of its root, in token order.
+        field: []const Decl,
+    };
+
+    const Decl = struct {
+        at: Ast.TokenIndex,
+        /// The `}` that ends the block around it.
+        end: Ast.TokenIndex,
+        /// Does its type give the field as an array?
+        array: bool,
+    };
+};
+
+/// `ArrayCache.Entry` for `path` in the function around `body`.
+fn arrayEntry(
+    arena: std.mem.Allocator,
+    tree: *const Ast,
+    body: Ast.Node.Index,
+    path: []const u8,
+) error{OutOfMemory}!ArrayCache.Entry {
     var fn_first = tree.firstToken(body);
     while (fn_first > 0 and tree.tokenTag(fn_first) != .keyword_fn) fn_first -= 1;
     const fn_last = tree.lastToken(body);
-    const dot = std.mem.indexOfScalar(u8, path, '.') orelse
-        return arrayDecls(tree, fn_first, fn_last, path) orelse containerDeclIsArray(tree, path);
+    const dot = std.mem.indexOfScalar(u8, path, '.') orelse return .{
+        .name = arrayDecls(tree, fn_first, fn_last, path) orelse containerDeclIsArray(tree, path),
+    };
     const root = path[0..dot];
     const field = path[dot + 1 ..];
-    if (std.mem.indexOfScalar(u8, field, '.') != null) return false;
+    if (std.mem.indexOfScalar(u8, field, '.') != null) return .{ .name = false };
 
-    // Backwards from `at`, stepping over the blocks that have closed.
     const tags = tree.tokens.items(.tag);
-    var out = false;
-    var closed: u32 = 0;
-    var t = at;
-    while (t > fn_first) {
-        t -= 1;
+    var decls: std.ArrayListUnmanaged(ArrayCache.Decl) = .empty;
+    // The declarations whose block is still open, and how deep each is.
+    var open: std.ArrayListUnmanaged(struct { decl: usize, depth: i32 }) = .empty;
+    var types: std.StringHashMapUnmanaged(bool) = .empty;
+    var depth: i32 = 0;
+    var t = fn_first;
+    while (t < fn_last) : (t += 1) {
         switch (tags[t]) {
-            .r_brace => closed += 1,
-            .l_brace => closed -|= 1,
+            .l_brace => depth += 1,
+            .r_brace => {
+                depth -= 1;
+                while (open.items.len > 0 and open.items[open.items.len - 1].depth > depth) {
+                    decls.items[open.pop().?.decl].end = t;
+                }
+            },
             .identifier => {
-                if (closed != 0 or tags[t + 1] != .colon or !std.mem.eql(u8, tree.tokenSlice(t), root)) continue;
+                if (tags[t + 1] != .colon or !std.mem.eql(u8, tree.tokenSlice(t), root)) continue;
                 switch (tags[t + 2]) {
                     // A label, not a declaration.
                     .l_brace, .keyword_while, .keyword_for, .keyword_switch, .keyword_inline => continue,
                     else => {},
                 }
-                const type_name = typeNameAt(tree, t + 2) orelse return false;
-                if (!fieldIsArray(tree, body, type_name, field)) return false;
-                out = true;
+                var array = false;
+                if (typeNameAt(tree, t + 2)) |type_name| {
+                    const known = try types.getOrPut(arena, type_name);
+                    if (!known.found_existing) known.value_ptr.* = fieldIsArray(tree, body, type_name, field);
+                    array = known.value_ptr.*;
+                }
+                try open.append(arena, .{ .decl = decls.items.len, .depth = depth });
+                try decls.append(arena, .{ .at = t, .end = std.math.maxInt(Ast.TokenIndex), .array = array });
             },
             else => {},
         }
     }
-    return out;
+    return .{ .field = decls.items };
 }
 
 /// `T` of a type written `T`, `*T` or `*const T` from `at`.
@@ -2303,7 +2386,7 @@ fn applyMutations(o: *Oracle, first: Ast.TokenIndex, last: Ast.TokenIndex, st: *
     while (i < st.containers.keys.items.len) {
         const path = st.containers.keys.items[i];
         const min = st.minLenOf(path) orelse 1;
-        switch (mutationIn(scan, first, last, path)) {
+        switch (try mutationIn(scan, first, last, path)) {
             .none => {
                 i += 1;
                 continue;
@@ -2319,14 +2402,19 @@ fn applyMutations(o: *Oracle, first: Ast.TokenIndex, last: Ast.TokenIndex, st: *
         st.dropMinLen(path);
         _ = st.containers.keys.swapRemove(i);
     }
-    dropStaleAliases(scan, first, last, st);
+    try dropStaleAliases(scan, first, last, st);
 }
 
 /// A mutated container stales any `n = c.len` length snapshot.
-fn dropStaleAliases(scan: Scan, first: Ast.TokenIndex, last: Ast.TokenIndex, st: *State) void {
+fn dropStaleAliases(
+    scan: Scan,
+    first: Ast.TokenIndex,
+    last: Ast.TokenIndex,
+    st: *State,
+) error{OutOfMemory}!void {
     var i: usize = 0;
     while (i < st.aliases.items.len) {
-        if (mutationIn(scan, first, last, st.aliases.items[i].container) != .none) {
+        if (try mutationIn(scan, first, last, st.aliases.items[i].container) != .none) {
             _ = st.aliases.swapRemove(i);
         } else i += 1;
     }
@@ -2339,20 +2427,20 @@ fn dropContainersMutatedInTokens(
     first: Ast.TokenIndex,
     last: Ast.TokenIndex,
     st: *State,
-) void {
+) error{OutOfMemory}!void {
     var i: usize = 0;
     while (i < st.containers.keys.items.len) {
-        if (mutationIn(scan, first, last, st.containers.keys.items[i]) != .none) {
+        if (try mutationIn(scan, first, last, st.containers.keys.items[i]) != .none) {
             _ = st.containers.keys.swapRemove(i);
         } else i += 1;
     }
     var m: usize = 0;
     while (m < st.min_lens.items.len) {
-        if (mutationIn(scan, first, last, st.min_lens.items[m].path) != .none) {
+        if (try mutationIn(scan, first, last, st.min_lens.items[m].path) != .none) {
             _ = st.min_lens.swapRemove(m);
         } else m += 1;
     }
-    dropStaleAliases(scan, first, last, st);
+    try dropStaleAliases(scan, first, last, st);
 }
 
 /// Where each container of one function body may shrink.  The body is
@@ -2379,7 +2467,8 @@ pub const Shrinks = struct {
         while (t < last) : (t += 1) {
             if (!isShrinkAt(self.tree, t, last, path)) continue;
             // A same-named variable elsewhere may hold an array.
-            if (isFixedArray(self.tree, self.body, path, t)) continue;
+            const index = try flowIndexOf(self.cache, self.tree);
+            if (try index.isFixedArray(self.tree, self.body, path, t)) continue;
             try entry.value_ptr.append(self.gpa, t);
         }
         return entry.value_ptr.items;
@@ -2391,8 +2480,9 @@ pub const Shrinks = struct {
     /// that holds the use and shrinks after it (the next pass).
     pub fn lastBefore(self: *Shrinks, path: []const u8, use: Ast.TokenIndex) error{OutOfMemory}!?Ast.TokenIndex {
         const shrinks = try self.tokensFor(path);
-        if (shrinks.len == 0 or isFixedArray(self.tree, self.body, path, use)) return null;
+        if (shrinks.len == 0) return null;
         const index = try flowIndexOf(self.cache, self.tree);
+        if (try index.isFixedArray(self.tree, self.body, path, use)) return null;
         const split = std.sort.lowerBound(Ast.TokenIndex, shrinks, use, struct {
             fn order(at: Ast.TokenIndex, t: Ast.TokenIndex) std.math.Order {
                 return std.math.order(at, t);

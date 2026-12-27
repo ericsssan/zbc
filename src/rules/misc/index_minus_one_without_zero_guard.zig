@@ -5157,6 +5157,10 @@ test "index-minus-one-without-zero-guard: a `continue` path reaches only the nex
     // A `break` before the `continue` goes on to what follows the loop.
     try expectLast(true, "while (next()) {\n" ++ top ++
         "check() catch {\n_ = s.pop();\nif (k == 0) break;\ncontinue;\n};\n}\nreturn s.items[s.items.len - 1];");
+    // Nor when the operand may continue the loop itself.
+    try expectLast(true, "while (next()) {\n" ++ top ++
+        "sw: switch (k) {\n1 => {\n_ = s.pop();\ncontinue :sw next() orelse continue;\n},\n" ++
+        "else => {},\n}\n" ++ use ++ "}");
     // A `continue` of a switch is not one of the loop around it.
     try expectLast(true, "while (next()) {\n" ++ top ++
         "sw: switch (k) {\n1 => {\n_ = s.pop();\ncontinue :sw 0;\n},\nelse => {},\n}\n" ++ use ++ "}");
