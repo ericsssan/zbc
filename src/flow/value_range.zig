@@ -2388,8 +2388,7 @@ pub const Shrinks = struct {
     /// The last token from which the length of `path` may have gone down by
     /// the time `use` runs, or null when it cannot have.  That is the latest
     /// shrink written before the use that reaches it, or the start of a loop
-    /// that holds the use and shrinks after it or on a `continue` path (the
-    /// next pass).
+    /// that holds the use and shrinks after it (the next pass).
     pub fn lastBefore(self: *Shrinks, path: []const u8, use: Ast.TokenIndex) error{OutOfMemory}!?Ast.TokenIndex {
         const shrinks = try self.tokensFor(path);
         if (shrinks.len == 0 or isFixedArray(self.tree, self.body, path, use)) return null;
@@ -2404,10 +2403,8 @@ pub const Shrinks = struct {
         while (i > 0) {
             i -= 1;
             if (!index.reaches(shrinks[i], use)) continue;
-            const next_pass = index.continuesPast(shrinks[i], use);
-            const from = if (next_pass) |loop| loop.first else shrinks[i];
-            if (out == null or from > out.?) out = from;
-            if (next_pass == null) break;
+            out = shrinks[i];
+            break;
         }
         for (shrinks[split..]) |t| {
             if (t == use or index.leavesBefore(t, use)) continue;

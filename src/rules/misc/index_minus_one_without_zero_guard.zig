@@ -5162,6 +5162,19 @@ test "index-minus-one-without-zero-guard: a `continue` path reaches only the nex
         "sw: switch (k) {\n1 => {\n_ = s.pop();\ncontinue :sw 0;\n},\nelse => {},\n}\n" ++ use ++ "}");
 }
 
+test "index-minus-one-without-zero-guard: what precedes a removal on a `continue` path does not cover it" {
+    const use = "_ = s.items[s.items.len - 1];\n}";
+    // The next pass need not run the arm.
+    const arms = [_][]const u8{
+        "next() orelse {\nlog(s.items[0]);\n_ = s.pop();\ncontinue;\n};\n",
+        "if (k()) {\nlog(s.items[0]);\n_ = s.pop();\ncontinue;\n}\n",
+        "if (k()) {\nif (s.items.len > 0 and s.items[0] == 1) log(1);\n_ = s.pop();\ncontinue;\n}\n",
+    };
+    inline for (arms) |arm| try expectLast(true, "while (next()) {\n" ++ arm ++ use);
+    try expectLast(true, "if (s.items.len == 0) return 0;\nwhile (next()) {\nif (j()) log(s.items[0]);\n" ++
+        "if (k()) {\n_ = s.pop();\ncontinue;\n}\n" ++ use);
+}
+
 test "index-minus-one-without-zero-guard: a labelled switch may remove any number" {
     const guard = "if (s.items.len < 2) return 0;\n";
     const last = "return s.items[s.items.len - 1];";
