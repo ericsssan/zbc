@@ -5284,3 +5284,21 @@ test "index-minus-one-without-zero-guard: a deferred overwrite that runs before 
     try expectDeferred(true, "if (s.n == 0) return 0;\nwhile (k > 0) {\ndefer s.* = .{};\n" ++
         "_ = s.buf[s.n - 1];\n}");
 }
+
+test "index-minus-one-without-zero-guard: a deferred overwrite in a continued labeled switch" {
+    const guard = "if (s.n == 0) return 0;\n";
+    const prong = "defer s.n = 0;\n_ = s.buf[s.n - 1];\n";
+    const sw = "sw: switch (k) {\n0 => {\n";
+    const end = "},\nelse => {},\n}";
+    // The next pass of the switch follows the deferred overwrite.
+    try expectDeferred(true, guard ++ sw ++ prong ++ "continue :sw 0;\n" ++ end);
+    try expectDeferred(true, guard ++ "sw: switch (f(.{k})) {\n0 => {\n" ++ prong ++
+        "if (k > 1) continue :sw 0;\n" ++ end);
+    try expectDeferred(true, "while (k > 0) {\n" ++ guard ++ sw ++ prong ++ "continue :sw 0;\n" ++
+        end ++ "\n}");
+    // The guard is checked again on every pass.
+    try expectDeferred(false, sw ++ guard ++ prong ++ "continue :sw 0;\n" ++ end);
+    // The switch does not continue itself.
+    try expectDeferred(false, guard ++ sw ++ prong ++ end);
+    try expectDeferred(false, guard ++ "out: while (k > 0) {\n}\n" ++ sw ++ prong ++ "break :sw;\n" ++ end);
+}
