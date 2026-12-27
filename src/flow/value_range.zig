@@ -2048,6 +2048,39 @@ fn flowIndexOf(cache: *file_cache_mod.FileCache, tree: *const Ast) error{OutOfMe
     return &cache.flow_index.?;
 }
 
+/// Is the write at `t` inside a `defer` or `errdefer` that has not run by the
+/// time `use`, further on, runs after the check at `from`?  An `errdefer`
+/// runs only on the way out of the function.  A `defer` in a loop, or in a
+/// labeled `switch` that continues itself, has run by the next pass if that
+/// starts after `from`.
+pub fn writeStillDeferred(
+    cache: *file_cache_mod.FileCache,
+    tree: *const Ast,
+    from: Ast.TokenIndex,
+    t: Ast.TokenIndex,
+    use: Ast.TokenIndex,
+) bool {
+    // Without the index, take the write to have run.
+    const index = flowIndexOf(cache, tree) catch return false;
+    if (index.leaving.at(t)) |span| {
+        if (tree.tokenTag(span.first) == .keyword_errdefer and !span.contains(use)) return true;
+    }
+    var deferred = index.defers.at(t);
+    while (deferred) |d| : (deferred = index.defers.at(d.block_end)) {
+        // The use is in the deferred code, after the write.
+        if (use <= d.last) return false;
+        if (use > d.block_end) continue;
+        if (inContinuedSwitch(tree, from, d.first)) return false;
+        var loop = index.loops.at(d.first);
+        while (loop) |span| {
+            if (span.contains(use)) return span.first < from;
+            loop = if (span.parent == FlowIndex.none) null else index.loops.spans.items[span.parent];
+        }
+        return true;
+    }
+    return false;
+}
+
 /// What a mutation check needs to know about where it is asked from.
 const Scan = struct {
     tree: *const Ast,
@@ -2107,6 +2140,41 @@ fn continuesSwitch(tree: *const Ast, first: Ast.TokenIndex, t: Ast.TokenIndex) b
     while (i + 2 < t) : (i += 1) {
         if (tags[i] == .identifier and tags[i + 1] == .colon and tags[i + 2] == .keyword_switch and
             std.mem.eql(u8, tree.tokenSlice(i), label)) return true;
+    }
+    return false;
+}
+
+/// Is `t` inside a labeled `switch` that starts after `from` and continues
+/// itself?
+fn inContinuedSwitch(tree: *const Ast, from: Ast.TokenIndex, t: Ast.TokenIndex) bool {
+    const tags = tree.tokens.items(.tag);
+    var i = from + 1;
+    while (i + 2 < t) : (i += 1) {
+        if (tags[i] != .identifier or tags[i + 1] != .colon or tags[i + 2] != .keyword_switch) continue;
+        // Past the operand's parentheses, then to the closing brace.
+        var j = i + 3;
+        var parens: u32 = 0;
+        var braces: u32 = 0;
+        while (j < tags.len) : (j += 1) {
+            switch (tags[j]) {
+                .l_paren => parens += 1,
+                .r_paren => parens -= 1,
+                .l_brace => if (parens == 0) {
+                    braces += 1;
+                },
+                .r_brace => if (parens == 0) {
+                    braces -= 1;
+                    if (braces == 0) break;
+                },
+                else => {},
+            }
+        }
+        if (j <= t) continue;
+        var c = i + 3;
+        while (c < j) : (c += 1) {
+            if (tags[c] == .keyword_continue and continuesSwitch(tree, i, c) and
+                std.mem.eql(u8, tree.tokenSlice(c + 2), tree.tokenSlice(i))) return true;
+        }
     }
     return false;
 }
