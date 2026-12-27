@@ -5100,3 +5100,83 @@ test "index-minus-one-without-zero-guard: many shrinks and defers" {
     defer testing.freeProblems(gpa, &problems);
     try std.testing.expectEqual(200, problems.items.len);
 }
+
+test "index-minus-one-without-zero-guard: an earlier sibling's array does not hide a slice field" {
+    const types = "const A = struct { buf: [4]u8 };\nconst B = struct { buf: []u8 };\n";
+    const sibling = "{\nconst s: *A = a;\n_ = s;\n}\n";
+    const tail = "if (s.buf.len == 0) return 0;\ndrain(&s.buf);\nreturn s.buf[s.buf.len - 1];\n}";
+    try testing.expectFires(check, R, types ++ "fn f(a: *A, b: *B) u8 {\n" ++ sibling ++
+        "const s: *B = b;\n" ++ tail);
+    // The visible `s` has no written type, so nothing says it is an array.
+    try testing.expectFires(check, R, types ++ "fn f(a: *A, b: *B) u8 {\n" ++ sibling ++
+        "const s = b;\n" ++ tail);
+    // The other way round: the visible `s` holds an array.
+    try testing.expectNoFire(check, types ++ "fn f(a: *A, b: *B) u8 {\n" ++
+        "{\nconst s: *B = b;\n_ = s;\n}\n" ++ "const s: *A = a;\n" ++ tail);
+    // A shrink of a sibling's array is not one, whichever `s` is read.
+    try testing.expectNoFire(check, types ++ "fn f(a: *A, b: *B) u8 {\n" ++
+        "if (b.n == 0) return 0;\n{\nconst s: *A = a;\ndrain(&s.buf);\n}\n" ++
+        "const s: *B = b;\n_ = s.buf[0];\nreturn s.buf[s.buf.len - 1];\n}");
+}
+
+test "index-minus-one-without-zero-guard: a `continue` path reaches only the next pass" {
+    const top = "if (s.items.len == 0) break;\n";
+    const use = "_ = s.items[s.items.len - 1];\n";
+    const pop = "{\n_ = s.pop();\ncontinue;\n}";
+    const leaves = [_][]const u8{
+        "const v = next() orelse " ++ pop ++ ";\n_ = v;\n",
+        "check() catch " ++ pop ++ ";\n",
+        "nosuspend check() catch " ++ pop ++ ";\n",
+        "_ = next() orelse\n" ++ pop ++ ";\n",
+        "if (k == 0) " ++ pop ++ "\n",
+        "switch (k) {\n0 => " ++ pop ++ ",\nelse => {},\n}\n",
+    };
+    inline for (leaves) |path| {
+        // Guarded again on the next pass.
+        try expectLast(false, "while (next()) {\n" ++ top ++ path ++ use ++ "}");
+        // Guarded only before the loop.
+        try expectLast(true, "if (s.items.len == 0) return 0;\nwhile (next()) {\n" ++ path ++ use ++ "}");
+        // After the loop.
+        try expectLast(true, "while (next()) {\n" ++ top ++ path ++ "}\nreturn s.items[s.items.len - 1];");
+    }
+    // The next pass of an outer loop.
+    const outer = "check() catch {\n_ = s.pop();\ncontinue :outer;\n};\n";
+    try expectLast(false, "outer: while (next()) {\n" ++ top ++ "while (next()) {\n" ++ outer ++ use ++ "}\n}");
+    try expectLast(true, "outer: while (next()) {\n" ++ top ++ "while (next()) {\n" ++ use ++ outer ++ "}\n" ++
+        "}\nreturn s.items[s.items.len - 1];");
+    try expectLast(true, "if (s.items.len == 0) return 0;\nouter: while (next()) {\n" ++
+        "while (next()) {\n" ++ outer ++ use ++ "}\n}");
+    // A `defer` runs on the `continue`, before any guard does.
+    try expectLast(true, "outer: while (next()) {\n" ++ top ++ "while (next()) {\ndefer " ++ use ++ outer ++
+        "}\n}");
+    // The `else` follows the last pass without the body's guard.
+    try expectLast(true, "while (next()) {\n" ++ top ++ "check() catch " ++ pop ++ ";\n} else {\n" ++ use ++ "}");
+    // Past an inner loop's `continue`, still in the outer body.
+    try expectLast(true, "while (next()) {\n" ++ top ++ "while (next()) {\ncheck() catch " ++ pop ++ ";\n}\n" ++
+        use ++ "}");
+    // A `break` before the `continue` goes on to what follows the loop.
+    try expectLast(true, "while (next()) {\n" ++ top ++
+        "check() catch {\n_ = s.pop();\nif (k == 0) break;\ncontinue;\n};\n}\nreturn s.items[s.items.len - 1];");
+    // A `continue` of a switch is not one of the loop around it.
+    try expectLast(true, "while (next()) {\n" ++ top ++
+        "sw: switch (k) {\n1 => {\n_ = s.pop();\ncontinue :sw 0;\n},\nelse => {},\n}\n" ++ use ++ "}");
+}
+
+test "index-minus-one-without-zero-guard: a labelled switch may remove any number" {
+    const guard = "if (s.items.len < 2) return 0;\n";
+    const last = "return s.items[s.items.len - 1];";
+    const arms = "sw: switch (k) {\n0 => {},\nelse => {\n_ = s.pop();\n";
+    const again = arms ++ "continue :sw 0;\n},\n}";
+    const nested = arms ++ "check() catch continue :sw 0;\n},\n}";
+    inline for (.{ again, nested }) |sw| {
+        try expectLast(true, guard ++ "check() catch " ++ sw ++ ";\n" ++ last);
+        try expectLast(true, guard ++ "nosuspend " ++ sw ++ ";\n" ++ last);
+        try expectLast(true, guard ++ "const v = " ++ sw ++ ";\n_ = v;\n" ++ last);
+    }
+    // Without a `continue` the arm runs once.
+    try expectLast(false, guard ++ "check() catch " ++ arms ++ "break :sw;\n},\n};\n" ++ last);
+    // A `continue` of a loop around the statement is not the switch's.
+    try expectLast(false, "while (next()) {\n" ++ guard ++
+        "const v = sw: switch (k) {\n0 => 0,\nelse => s.pop().?,\n};\n" ++
+        "if (v == 0) continue;\n_ = s.items[s.items.len - 1];\n}");
+}
