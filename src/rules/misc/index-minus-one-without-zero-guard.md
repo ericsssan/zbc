@@ -151,6 +151,18 @@ Separately, an older and looser heuristic silences `c.len - 1` when `c[0]`
 appears shortly before it, whatever the type of `c`, so it also silences
 sentinel-terminated slices, which can be empty there.
 
+A write inside `defer` or `errdefer` runs later, so it drops no guard before
+it has run:
+
+```zig
+if (s.n == 0) return;
+defer s.* = undefined;
+_ = s.buf[s.n - 1]; // silent
+```
+
+A `defer` in a block that ends before the subscript has run, as has one in a
+loop by the next pass.
+
 For a global, a field path (`self.n`), or a local whose address is taken
 (`&n`) anywhere in the function, any call between the guard and the
 subscript drops the guard: the callee may write the value.  A call inside

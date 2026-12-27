@@ -2048,6 +2048,37 @@ fn flowIndexOf(cache: *file_cache_mod.FileCache, tree: *const Ast) error{OutOfMe
     return &cache.flow_index.?;
 }
 
+/// Is the write at `t` inside a `defer` or `errdefer` that has not run by the
+/// time `use`, further on, runs after the check at `from`?  An `errdefer`
+/// runs only on the way out of the function.  A `defer` in a loop that starts
+/// after `from` has run by the next pass.
+pub fn writeStillDeferred(
+    cache: *file_cache_mod.FileCache,
+    tree: *const Ast,
+    from: Ast.TokenIndex,
+    t: Ast.TokenIndex,
+    use: Ast.TokenIndex,
+) bool {
+    // Without the index, take the write to have run.
+    const index = flowIndexOf(cache, tree) catch return false;
+    if (index.leaving.at(t)) |span| {
+        if (tree.tokenTag(span.first) == .keyword_errdefer and !span.contains(use)) return true;
+    }
+    var deferred = index.defers.at(t);
+    while (deferred) |d| : (deferred = index.defers.at(d.block_end)) {
+        // The use is in the deferred code, after the write.
+        if (use <= d.last) return false;
+        if (use > d.block_end) continue;
+        var loop = index.loops.at(d.first);
+        while (loop) |span| {
+            if (span.contains(use)) return span.first < from;
+            loop = if (span.parent == FlowIndex.none) null else index.loops.spans.items[span.parent];
+        }
+        return true;
+    }
+    return false;
+}
+
 /// What a mutation check needs to know about where it is asked from.
 const Scan = struct {
     tree: *const Ast,

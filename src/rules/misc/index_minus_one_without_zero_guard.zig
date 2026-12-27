@@ -555,7 +555,7 @@ fn checkBody(
             if (hasOrGuard(tags, tree, first, last, t, &.{idx_name})) continue;
             if (isInGuardedRange(guarded.items, t, &.{idx_name})) continue;
             if (hasAssertGuard(tags, tree, first, t, &.{idx_name})) continue;
-            if (hasEarlyReturnGuard(tags, tree, first, last, t, &.{idx_name})) continue;
+            if (hasEarlyReturnGuard(tags, tree, cache, first, last, t, &.{idx_name})) continue;
             if (hasIncrementGuard(tags, tree, t, &.{idx_name})) continue;
             if (hasInitToOneGuard(tags, tree, first, t, &.{idx_name})) continue;
             // Sound value-range oracle: provably-nonzero index ⇒ `i - 1` cannot
@@ -602,7 +602,7 @@ fn checkBody(
             if (hasOrGuard(tags, tree, first, last, t, &.{ outer_name, idx_name })) continue;
             if (isInGuardedRange(guarded.items, t, &.{ outer_name, idx_name })) continue;
             if (hasAssertGuard(tags, tree, first, t, &.{ outer_name, idx_name })) continue;
-            if (hasEarlyReturnGuard(tags, tree, first, last, t, &.{ outer_name, idx_name })) continue;
+            if (hasEarlyReturnGuard(tags, tree, cache, first, last, t, &.{ outer_name, idx_name })) continue;
             if (hasZeroAccessGuard(tags, tree, 0, t, &.{ outer_name, idx_name })) continue;
             if (hasIncrementGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
             if (hasInitToOneGuard(tags, tree, first, t, &.{ outer_name, idx_name })) continue;
@@ -655,7 +655,7 @@ fn checkBody(
             if (hasOrGuard(tags, tree, first, last, t, &.{ recv_name, field_name, "len" })) continue;
             if (isInGuardedRange(guarded.items, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasAssertGuard(tags, tree, first, t, &.{ recv_name, field_name, "len" })) continue;
-            if (hasEarlyReturnGuard(tags, tree, first, last, t, &.{ recv_name, field_name, "len" })) continue;
+            if (hasEarlyReturnGuard(tags, tree, cache, first, last, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasZeroAccessGuard(tags, tree, 0, t, &.{ recv_name, field_name })) continue;
             // Value-range oracle: index is `recv.field.len`; a dominating proof
             // that container `recv.field` is non-empty makes `…len - 1` safe.
@@ -1865,6 +1865,7 @@ fn isAssignTok(tag: std.zig.Token.Tag) bool {
 fn hasEarlyReturnGuard(
     tags: []const std.zig.Token.Tag,
     tree: *const Ast,
+    cache: *file_cache_mod.FileCache,
     body_first: Ast.TokenIndex,
     body_last: Ast.TokenIndex,
     t: Ast.TokenIndex,
@@ -1875,7 +1876,7 @@ fn hasEarlyReturnGuard(
     // runs where the guard holds, not after it.
     if (guardExitArm(tags, k, t).last >= t) return false;
     // A write to the index between the guard and the use (`n = 0;`) undoes it.
-    if (writtenBetween(tags, tree, guardExitArm(tags, k, t).last + 1, t, guard_names)) return false;
+    if (writtenBetween(tags, tree, cache, k, guardExitArm(tags, k, t).last + 1, t, guard_names)) return false;
     // A non-local root (a global, a field path, or an address-taken local)
     // can be written by a call between the guard's exit and the use.  A call
     // inside the exit itself (`if (gn == 0) return foo();`) does not count.
@@ -1891,10 +1892,13 @@ fn hasEarlyReturnGuard(
     return true;
 }
 
-/// True when an assignment in [from, t) replaces any prefix of the guarded path.
+/// True when an assignment in [from, t) replaces any prefix of the guarded path
+/// and has run by the time `t` does.  `guard` is the check the path follows.
 fn writtenBetween(
     tags: []const std.zig.Token.Tag,
     tree: *const Ast,
+    cache: *file_cache_mod.FileCache,
+    guard: Ast.TokenIndex,
     from: Ast.TokenIndex,
     t: Ast.TokenIndex,
     guard_names: []const []const u8,
@@ -1906,9 +1910,13 @@ fn writtenBetween(
         for (guard_names) |name| {
             if (part + 1 >= t or tags[part] != .identifier or
                 !std.mem.eql(u8, tree.tokenSlice(part), name)) break;
-            if (isAssignTok(tags[part + 1])) return true;
             // `self.* = …` replaces every field.
-            if (tags[part + 1] == .period_asterisk and isAssignTok(tags[part + 2])) return true;
+            if (isAssignTok(tags[part + 1]) or
+                (tags[part + 1] == .period_asterisk and isAssignTok(tags[part + 2])))
+            {
+                if (value_range.writeStillDeferred(cache, tree, guard, i, t)) break;
+                return true;
+            }
             if (tags[part + 1] != .period) break;
             part += 2;
         }
@@ -5227,4 +5235,52 @@ test "index-minus-one-without-zero-guard: a later `continue` removal does not mo
     }
     // A guard at the top of the outer loop covers the next pass.
     try expectLast(false, "outer: while (next()) {\n" ++ top ++ "while (next()) {\n" ++ use ++ arm ++ "}\n}");
+}
+
+fn expectDeferred(comptime fires: bool, comptime body: []const u8) !void {
+    const src = "fn f(s: *List, k: u8) !u8 {\n" ++ body ++ "\n    return 0;\n}\n";
+    if (fires) try testing.expectFires(check, R, src) else try testing.expectNoFire(check, src);
+}
+
+test "index-minus-one-without-zero-guard: a deferred overwrite has not run at the access" {
+    // A field index behind an early return, and a slice length.
+    const forms = [_][2][]const u8{
+        .{ "if (s.n == 0) return 0;\n", "return s.buf[s.n - 1];" },
+        .{ "if (s.items.len == 0) return 0;\n", "return s.items[s.items.len - 1];" },
+    };
+    inline for (forms) |form| {
+        inline for (.{ "defer", "errdefer" }) |keyword| {
+            try expectDeferred(false, form[0] ++ keyword ++ " s.* = undefined;\n" ++ form[1]);
+            try expectDeferred(false, form[0] ++ keyword ++ " {\ns.* = .{};\n}\n" ++ form[1]);
+            try expectDeferred(false, form[0] ++ "{\n" ++ keyword ++ " s.* = .{};\n" ++ form[1] ++ "\n}");
+        }
+        // An `errdefer` never runs on the way to a later statement.
+        try expectDeferred(false, form[0] ++ "{\nerrdefer s.* = .{};\n}\n" ++ form[1]);
+    }
+    try expectDeferred(false, "if (s.n == 0) return 0;\ndefer s.n = 0;\nreturn s.buf[s.n - 1];");
+    // The guard is checked again on every pass.
+    try expectDeferred(false, "while (k > 0) {\nif (s.n == 0) return 0;\ndefer s.* = .{};\n" ++
+        "_ = s.buf[s.n - 1];\n}");
+    try expectDeferred(false, "if (s.n == 0) return 0;\ndefer s.* = .{};\n" ++
+        "for (0..k) |_| _ = s.buf[s.n - 1];");
+}
+
+test "index-minus-one-without-zero-guard: a deferred overwrite that runs before the access fires" {
+    const forms = [_][2][]const u8{
+        .{ "if (s.n == 0) return 0;\n", "return s.buf[s.n - 1];" },
+        .{ "if (s.items.len == 0) return 0;\n", "return s.items[s.items.len - 1];" },
+    };
+    inline for (forms) |form| {
+        // The inner block ends before the access.
+        try expectDeferred(true, form[0] ++ "{\ndefer s.* = .{};\n}\n" ++ form[1]);
+        try expectDeferred(true, form[0] ++ "if (k == 0) {\ndefer s.* = .{};\n}\n" ++ form[1]);
+        // The access is in the deferred code, after the overwrite.
+        inline for (.{ "defer", "errdefer" }) |keyword| {
+            try expectDeferred(true, form[0] ++ keyword ++ " {\ns.* = .{};\n_ = " ++
+                form[1]["return ".len..] ++ "\n}");
+        }
+    }
+    // The next pass of a loop follows the deferred overwrite.
+    try expectDeferred(true, "if (s.n == 0) return 0;\nwhile (k > 0) {\ndefer s.* = .{};\n" ++
+        "_ = s.buf[s.n - 1];\n}");
 }
