@@ -1085,15 +1085,7 @@ test "nonzero: positive const of an enclosing container" {
     , "n", "buf"));
 }
 
-test "nonempty: copied length and length growth" {
-    try std.testing.expect(try proveNonemptyAt(
-        \\fn f(c: C) u8 {
-        \\    if (c.items.len == 0) return 0;
-        \\    const s = c.items;
-        \\    return s[s.len - 1];
-        \\}
-        \\
-    , "s", "s"));
+test "nonempty: length growth" {
     try std.testing.expect(try proveNonemptyAt(
         \\fn f(c: *C) u8 {
         \\    c.s.len += 2;

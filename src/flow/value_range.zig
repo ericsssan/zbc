@@ -32,13 +32,12 @@
 //! Container facts: refined inside arms by `c.len > 0` / `!= 0` / `>= 1` /
 //!                  `0 < c.len` (+ `== 0` else duals); dropped when `c` is
 //!                  mutated (append/insert/resize/clear/pop/remove/… or
-//!                  reassigned).  Guards establish non-emptiness; two forms of
-//!                  straight-line code carry or create it (below).  Growth
-//!                  through methods (`append`, …) is not tracked.
+//!                  reassigned).  Besides guards, only `.len +=` growth (below)
+//!                  creates non-emptiness; growth through methods (`append`,
+//!                  …) is not tracked.
 //! Container const: `const N = <positive int literal>;` declared in a container
 //!                  around the use makes `N` nonzero.  Zig forbids shadowing,
 //!                  so the bare name `N` there can only mean that declaration.
-//! Copied length:   `const s = a.b;` with `a.b` non-empty makes `s` non-empty.
 //! Length growth:   after `c.len += <positive int literal>`, `c` is non-empty
 //!                  (`+=` overflow is illegal behaviour, so it cannot wrap).
 //!                  Kept for the next statement only, and only if that
@@ -707,8 +706,6 @@ fn analyzeVarDecl(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemor
     // guard on `name` later proves the path non-zero (see argProvablyNonzero).
     if (fieldPathSrc(o, init_node)) |psrc| {
         try st.addValueAlias(o.gpa, .{ .local = name, .path = psrc });
-        // A copy of a non-empty slice has the same length.
-        if (st.containers.contains(psrc)) try st.containers.add(o.gpa, name);
     }
     // Cross-fn: `const name = callee(arg)` where `callee` provably returns a
     // non-zero value given a non-zero argument (e.g. ceil-division `numMasks`),

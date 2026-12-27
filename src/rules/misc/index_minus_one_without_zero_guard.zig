@@ -21,8 +21,8 @@
 //! Suppression:
 //!
 //!   The value-range oracle (`flow/value_range.zig`, which documents its facts)
-//!   answers for guards, asserts, container constants, copied lengths and
-//!   `.len +=` growth.  The token checks below run alongside it.
+//!   answers for guards, asserts, container constants and `.len +=`
+//!   growth.  The token checks below run alongside it.
 //!
 //!   1. Same-expression `and`-guard (window 15): `GUARD_IDENT (> N | >= N | !=) 0
 //!      keyword_and` immediately before the array identifier.
@@ -4658,37 +4658,6 @@ test "index-minus-one-without-zero-guard: positive container const is nonzero" {
         \\const Other = struct { const n = 4; };
         \\fn last(buf: []u8, n: usize) u8 {
         \\    return buf[n - 1];
-        \\}
-    );
-}
-
-test "index-minus-one-without-zero-guard: copy of a non-empty slice is non-empty" {
-    try testing.expectNoFire(check,
-        \\fn last(msg: Msg) u8 {
-        \\    if (msg.head.fields.len >= 3) {
-        \\        const ps = msg.head.fields;
-        \\        return ps[ps.len - 1];
-        \\    }
-        \\    return 0;
-        \\}
-    );
-    // Guard on a different path.
-    try testing.expectFires(check, R,
-        \\fn last(msg: Msg) u8 {
-        \\    if (msg.head.extra.len >= 3) {
-        \\        const ps = msg.head.fields;
-        \\        return ps[ps.len - 1];
-        \\    }
-        \\    return 0;
-        \\}
-    );
-    // The copy is re-sliced.
-    try testing.expectFires(check, R,
-        \\fn last(msg: Msg, n: usize) u8 {
-        \\    if (msg.fields.len == 0) return 0;
-        \\    var ps = msg.fields;
-        \\    ps = ps[n..];
-        \\    return ps[ps.len - 1];
         \\}
     );
 }
