@@ -80,10 +80,27 @@ f() catch |err| {
 _ = s.items[s.items.len - 1]; // silent
 ```
 
+Likewise a path that ends in `continue` reaches the rest of its loop only
+through the next pass, so a guard at the top of the loop covers it:
+
+```zig
+while (more()) {
+    if (s.items.len == 0) break;
+    next() orelse {
+        _ = s.pop();
+        continue;
+    };
+    _ = s.items[s.items.len - 1]; // silent
+}
+```
+
+A removal in a labelled `switch` that `continue`s itself may run any number
+of times.
+
 A fixed array cannot shrink, so `fill(&buf)` keeps a guard on `buf`.  It is
 recognised by its declaration in this file: an `[N]T` type, an array literal,
 or a labelled block that breaks with one of those.  For a field (`s.buf`) the
-declared type of `s` must name a struct in this file.
+declaration of `s` in scope must write a type that names a struct in this file.
 
 Not tracked: a call that receives a pointer without `&` (`drain(s)`), and a
 method with another name (`s.drain()`).
