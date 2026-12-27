@@ -5000,7 +5000,15 @@ test "index-minus-one-without-zero-guard: a fixed array cannot shrink" {
         \\}
     );
     try testing.expectNoFire(check,
-        \\const S = struct { buf: [4]u8 };
+        \\const S = struct {
+        \\    buf: [4]u8,
+        \\    const Self = @This();
+        \\    fn last(self: *Self) u8 {
+        \\        self.buf[0] = 0;
+        \\        fill(&self.buf);
+        \\        return self.buf[self.buf.len - 1];
+        \\    }
+        \\};
         \\fn f(s: *S) u8 {
         \\    s.buf[0] = 0;
         \\    fill(&s.buf);
@@ -5015,6 +5023,45 @@ test "index-minus-one-without-zero-guard: a fixed array cannot shrink" {
         \\    return buf[buf.len - 1];
         \\}
     );
+}
+
+test "index-minus-one-without-zero-guard: what only looks like a fixed array" {
+    // A sentinel-terminated slice.
+    try testing.expectFires(check, R,
+        \\fn f(list: [:0]u8) u8 {
+        \\    var x: [:0]u8 = list;
+        \\    if (x.len == 0) return 0;
+        \\    trim(&x);
+        \\    return x[x.len - 1];
+        \\}
+    );
+    // Another type's field of the same name is an array.
+    try testing.expectFires(check, R,
+        \\const Other = struct { buf: [4]u8 };
+        \\fn f(s: *Imported) u8 {
+        \\    if (s.buf.len == 0) return 0;
+        \\    drain(&s.buf);
+        \\    return s.buf[s.buf.len - 1];
+        \\}
+    );
+    // Another function's local of the same name is an array.
+    try testing.expectFires(check, R,
+        \\fn g() void {
+        \\    var buf: [4]u8 = undefined;
+        \\    use(&buf);
+        \\}
+        \\fn f() u8 {
+        \\    if (buf.len == 0) return 0;
+        \\    drain(&buf);
+        \\    return buf[buf.len - 1];
+        \\}
+    );
+}
+
+test "index-minus-one-without-zero-guard: a `return` that may jump instead" {
+    const guard = "if (s.items.len == 0) return 0;\n";
+    const last = "return s.items[s.items.len - 1];";
+    try expectLast(true, guard ++ "while (next()) {\nreturn f() catch {\n_ = s.pop();\ncontinue;\n};\n}\n" ++ last);
 }
 
 test "index-minus-one-without-zero-guard: an array built in a labelled block" {

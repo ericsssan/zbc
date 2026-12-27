@@ -1871,7 +1871,7 @@ pub const FlowIndex = struct {
         while (i < tree.nodes.len) : (i += 1) {
             const node: Ast.Node.Index = @enumFromInt(i);
             switch (tree.nodeTag(node)) {
-                .@"return", .@"errdefer" => try out.leaving.spans.append(gpa, spanOf(tree, node)),
+                .@"return", .@"errdefer" => try out.addLeaving(gpa, tree, spanOf(tree, node)),
                 .@"while", .while_simple, .while_cont, .@"for", .for_simple => {
                     try out.loops.spans.append(gpa, spanOf(tree, node));
                 },
@@ -1894,7 +1894,7 @@ pub const FlowIndex = struct {
         var buf: [2]Ast.Node.Index = undefined;
         const stmts = blockStmts(tree, node, &buf);
         if (stmts.len == 0) return;
-        var span = spanOf(tree, node);
+        const span = spanOf(tree, node);
         for (stmts) |stmt| {
             if (tree.nodeTag(stmt) != .@"defer") continue;
             var deferred = spanOf(tree, stmt);
@@ -1909,12 +1909,19 @@ pub const FlowIndex = struct {
             },
             else => return,
         }
+        try self.addLeaving(gpa, tree, span);
+    }
+
+    /// A `break` or `continue` in `span` may take what was written before it
+    /// somewhere else in the function.
+    fn addLeaving(self: *FlowIndex, gpa: std.mem.Allocator, tree: *const Ast, span: Span) !void {
+        var out = span;
         var t = span.first;
         while (t < span.last) : (t += 1) switch (tree.tokenTag(t)) {
-            .keyword_break, .keyword_continue => span.from = t + 1,
+            .keyword_break, .keyword_continue => out.from = t + 1,
             else => {},
         };
-        try self.leaving.spans.append(gpa, span);
+        try self.leaving.spans.append(gpa, out);
     }
 
     /// Is `t` on a path that leaves the function without reaching `use`?
@@ -2027,19 +2034,85 @@ fn isPointerArgument(tags: []const std.zig.Token.Tag, t: Ast.TokenIndex, after: 
 }
 
 /// Is `path` declared as an array `[N]T`, or a pointer to one?  Its length
-/// cannot change.  A name is looked up in the function around `body`, then in
-/// the file; a field in every declaration of that name in the file.  All of
-/// those found must be arrays.
+/// cannot change.  A name is looked up in the function around `body`, then
+/// among the container declarations.  A field (`s.buf`) is looked up in the
+/// struct that the declared type of `s` names, in this file.
 fn isFixedArray(tree: *const Ast, body: Ast.Node.Index, path: []const u8) bool {
-    const dot = std.mem.lastIndexOfScalar(u8, path, '.');
-    const name = if (dot) |d| path[d + 1 ..] else path;
-    const end: Ast.TokenIndex = @intCast(tree.tokens.len - 1);
-    if (dot == null) {
-        var start = tree.firstToken(body);
-        while (start > 0 and tree.tokenTag(start) != .keyword_fn) start -= 1;
-        if (arrayDecls(tree, start, tree.lastToken(body), name)) |fixed| return fixed;
+    var fn_first = tree.firstToken(body);
+    while (fn_first > 0 and tree.tokenTag(fn_first) != .keyword_fn) fn_first -= 1;
+    const fn_last = tree.lastToken(body);
+    const dot = std.mem.indexOfScalar(u8, path, '.') orelse
+        return arrayDecls(tree, fn_first, fn_last, path) orelse containerDeclIsArray(tree, path);
+    const field = path[dot + 1 ..];
+    if (std.mem.indexOfScalar(u8, field, '.') != null) return false;
+    const type_name = declaredTypeName(tree, fn_first, fn_last, path[0..dot]) orelse return false;
+    return fieldIsArray(tree, body, type_name, field);
+}
+
+/// `T` of the first `name: T`, `name: *T` or `name: *const T` in [first,last].
+fn declaredTypeName(tree: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, name: []const u8) ?[]const u8 {
+    const tags = tree.tokens.items(.tag);
+    var t = first;
+    while (t + 2 < last) : (t += 1) {
+        if (tags[t] != .identifier or tags[t + 1] != .colon or !std.mem.eql(u8, tree.tokenSlice(t), name)) continue;
+        var at = t + 2;
+        if (tags[at] == .asterisk) at += 1;
+        if (tags[at] == .keyword_const) at += 1;
+        return if (tags[at] == .identifier and tags[at + 1] != .period) tree.tokenSlice(at) else null;
     }
-    return arrayDecls(tree, 0, end, name) orelse false;
+    return null;
+}
+
+/// Does every struct that `type_name` can mean here have `field` as an array?
+fn fieldIsArray(tree: *const Ast, body: Ast.Node.Index, type_name: []const u8, field: []const u8) bool {
+    var out: ?bool = null;
+    const self_name = std.mem.eql(u8, type_name, "Self");
+    var i: u32 = 0;
+    while (i < tree.nodes.len) : (i += 1) {
+        const node: Ast.Node.Index = @enumFromInt(i);
+        var buf: [2]Ast.Node.Index = undefined;
+        const container = tree.fullContainerDecl(&buf, node) orelse continue;
+        if (self_name) {
+            // The containers around the function.
+            if (node != .root and (tree.firstToken(node) > tree.firstToken(body) or
+                tree.lastToken(node) < tree.lastToken(body))) continue;
+        } else {
+            const first = tree.firstToken(node);
+            if (node == .root or first < 2 or !std.mem.eql(u8, tree.tokenSlice(first - 2), type_name)) continue;
+        }
+        for (container.ast.members) |member| {
+            const decl = tree.fullContainerField(member) orelse continue;
+            if (!std.mem.eql(u8, tree.tokenSlice(decl.ast.main_token), field)) continue;
+            var type_node = decl.ast.type_expr.unwrap() orelse return false;
+            if (tree.fullPtrType(type_node)) |pointer| {
+                if (pointer.size != .one) return false;
+                type_node = pointer.ast.child_type;
+            }
+            switch (tree.nodeTag(type_node)) {
+                .array_type, .array_type_sentinel => out = true,
+                else => return false,
+            }
+        }
+    }
+    return out orelse false;
+}
+
+/// Are the container-level declarations of `name` arrays (and is there one)?
+fn containerDeclIsArray(tree: *const Ast, name: []const u8) bool {
+    var out = false;
+    var i: u32 = 0;
+    while (i < tree.nodes.len) : (i += 1) {
+        const node: Ast.Node.Index = @enumFromInt(i);
+        var buf: [2]Ast.Node.Index = undefined;
+        const container = tree.fullContainerDecl(&buf, node) orelse continue;
+        for (container.ast.members) |member| {
+            const decl = tree.fullVarDecl(member) orelse continue;
+            if (!std.mem.eql(u8, tree.tokenSlice(decl.ast.mut_token + 1), name)) continue;
+            if (!(arrayDecls(tree, decl.ast.mut_token, tree.lastToken(member), name) orelse false)) return false;
+            out = true;
+        }
+    }
+    return out;
 }
 
 /// Are all declarations of `name` in [first,last] arrays?  Null when none.
@@ -2063,8 +2136,9 @@ fn arrayDecls(tree: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, nam
         const array = if (tags[t + 1] == .equal and tags[at] == .identifier)
             breaksWithArray(tree, at, last)
         else
-            at < last and tags[at] == .l_bracket and
-                tags[at + 1] != .r_bracket and tags[at + 1] != .asterisk;
+            // Not `[]T`, `[*]T` or `[:0]T`.
+            at < last and tags[at] == .l_bracket and tags[at + 1] != .r_bracket and
+                tags[at + 1] != .asterisk and tags[at + 1] != .colon;
         if (!array) return false;
         out = true;
     }

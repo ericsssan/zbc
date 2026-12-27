@@ -81,8 +81,9 @@ _ = s.items[s.items.len - 1]; // silent
 ```
 
 A fixed array cannot shrink, so `fill(&buf)` keeps a guard on `buf`.  It is
-recognised by its declaration: an `[N]T` type, an array literal, or a labelled
-block that breaks with one of those.
+recognised by its declaration in this file: an `[N]T` type, an array literal,
+or a labelled block that breaks with one of those.  For a field (`s.buf`) the
+declared type of `s` must name a struct in this file.
 
 Not tracked: a call that receives a pointer without `&` (`drain(s)`), and a
 method with another name (`s.drain()`).
@@ -93,8 +94,8 @@ Reported although safe:
   s.appendAssumeCapacity(x);`);
 - a loop drains to a length above zero (`while (s.items.len > 1) _ = s.pop();`);
 - a resize grows the container (`try s.resize(gpa, s.items.len + 1);`);
-- a fixed array declared through an alias (`const Buf = [4]u8;`) is passed by
-  `&`.
+- a fixed array is passed by `&` and its declaration is not recognised: an
+  alias (`const Buf = [4]u8;`), a struct from another file, a field of a field.
 
 After a shrink, guards and asserts that the value-range oracle follows, a
 new `c.len += 1`, an element access in the previous statement, and an `and`
