@@ -38,6 +38,9 @@
 //!                  one element (`pop`, `swapRemove`, `c.len -= 1`, …) lowers
 //!                  the proven minimum length, so `c.len >= 2` survives it as
 //!                  non-empty.  A `defer` takes effect when its block ends.
+//!                  A shrink on a path that leaves the function does not
+//!                  reach the code outside it.  A fixed array cannot shrink
+//!                  through a pointer.
 //!                  Never added by straight-line code (growth is not tracked
 //!                  here) — only guards establish non-emptiness.
 //! Container const: `const N = <positive int literal>;` declared in a container
@@ -402,6 +405,23 @@ const Oracle = struct {
     /// in unit tests → the type-gated `>` generalization simply doesn't apply.
     cache: ?*file_cache_mod.FileCache = null,
     budget: u32 = 50_000,
+    /// Built on the first mutation check, unless `cache` already holds one.
+    own_index: ?FlowIndex = null,
+
+    fn flowIndex(self: *Oracle) error{OutOfMemory}!*const FlowIndex {
+        if (self.cache) |c| return flowIndexOf(c, self.tree);
+        if (self.own_index == null) self.own_index = try FlowIndex.build(self.gpa, self.tree);
+        return &self.own_index.?;
+    }
+
+    fn scan(self: *Oracle) error{OutOfMemory}!Scan {
+        return .{
+            .tree = self.tree,
+            .index = try self.flowIndex(),
+            .body = self.body_node.?,
+            .use = self.use_token,
+        };
+    }
 
     fn tokenInNode(self: *Oracle, node: Ast.Node.Index) bool {
         return self.use_token >= self.tree.firstToken(node) and
@@ -568,6 +588,7 @@ fn run(
     };
     var st: State = .{};
     defer st.deinit(gpa);
+    defer if (oracle.own_index) |*index| index.deinit(gpa);
     const flow = analyzeNode(&oracle, body_node, &st) catch return false;
     return flow.answer orelse false;
 }
@@ -602,7 +623,7 @@ fn analyzeNodeKind(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemo
             // A break to this block reaches the following statement. Facts
             // learned on fallthrough alone cannot describe that path.
             if (!o.tokenInNode(node) and blockHasLocalBreak(tree, node)) {
-                dropLoopMutated(o, node, st);
+                try dropLoopMutated(o, node, st);
                 dropTargetAtCall(o, tree.firstToken(node), tree.lastToken(node) + 1, st);
                 return .{};
             }
@@ -1317,7 +1338,7 @@ fn analyzeSwitch(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory
         if (!o.tokenInNode(body)) continue;
         var arm_st = try st.clone(o.gpa);
         defer arm_st.deinit(o.gpa);
-        if (labeled) dropLoopMutated(o, node, &arm_st);
+        if (labeled) try dropLoopMutated(o, node, &arm_st);
         try applyMutations(o, tree.firstToken(sw.ast.condition), tree.lastToken(sw.ast.condition), &arm_st);
         if (scrut) |sn| {
             if (!labeled and sc.ast.values.len == 1) {
@@ -1331,7 +1352,7 @@ fn analyzeSwitch(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory
     }
     // Use not in this switch: facts about anything an arm reassigns are
     // stale after it (same monotone `+=` exemption as for loops).
-    dropLoopMutated(o, node, st);
+    try dropLoopMutated(o, node, st);
     return .{};
 }
 
@@ -1341,7 +1362,7 @@ fn analyzeLoop(o: *Oracle, node: Ast.Node.Index, st: *State, kind: LoopKind) err
     const tree = o.tree;
     // Conservative: drop facts for anything mutated in the loop body (a use's
     // value could come from any iteration).  No fixpoint in v1.
-    dropLoopMutated(o, node, st);
+    try dropLoopMutated(o, node, st);
     // A call anywhere in the loop (even after the use) runs before the next
     // pass: a call-writable target loses its fact on the back edge.
     if (o.tokenInNode(node)) dropTargetAtCall(o, tree.firstToken(node), tree.lastToken(node) + 1, st);
@@ -1709,7 +1730,7 @@ fn applyCmp(out: *Refinement, ok: OperandKey, cmp: Cmp, lit: u64, flipped: bool)
     }
 }
 
-fn dropLoopMutated(o: *Oracle, loop_node: Ast.Node.Index, st: *State) void {
+fn dropLoopMutated(o: *Oracle, loop_node: Ast.Node.Index, st: *State) error{OutOfMemory}!void {
     const tree = o.tree;
     const first = tree.firstToken(loop_node);
     const last = tree.lastToken(loop_node);
@@ -1726,7 +1747,7 @@ fn dropLoopMutated(o: *Oracle, loop_node: Ast.Node.Index, st: *State) void {
         if (!isAssignOp(tags[t + 1])) continue;
         if (tags[t + 1] != .plus_equal) st.forgetScalar(tree.tokenSlice(t));
     }
-    dropContainersMutatedInTokens(tree, first, last, st);
+    dropContainersMutatedInTokens(try o.scan(), first, last, st);
 }
 
 /// What a token range can do to the length of a container.
@@ -1783,26 +1804,289 @@ const methods: std.StaticStringMap(Method) = .initComptime(.{
     .{ "writer", .grows },
 });
 
+/// Token spans that decide which later code a shrink can reach: paths that
+/// leave the function, `defer`s and loops.  Built once per file.
+pub const FlowIndex = struct {
+    const none = std.math.maxInt(u32);
+    const Span = struct {
+        first: Ast.TokenIndex,
+        last: Ast.TokenIndex,
+        /// First token the span applies to: past the last `break` or
+        /// `continue` of a block that ends by leaving the function.
+        from: Ast.TokenIndex,
+        /// For a `defer`, the last token of the block that holds it.
+        block_end: Ast.TokenIndex = 0,
+        /// For a loop, the loop around it.
+        parent: u32 = none,
+
+        fn contains(self: Span, t: Ast.TokenIndex) bool {
+            return t >= self.first and t <= self.last;
+        }
+    };
+    /// Spans, and for each token the innermost one that applies to it.
+    const Layer = struct {
+        spans: std.ArrayListUnmanaged(Span) = .empty,
+        of: []u32 = &.{},
+
+        fn deinit(self: *Layer, gpa: std.mem.Allocator) void {
+            self.spans.deinit(gpa);
+            gpa.free(self.of);
+        }
+
+        fn at(self: *const Layer, t: Ast.TokenIndex) ?Span {
+            return if (self.of[t] == none) null else self.spans.items[self.of[t]];
+        }
+
+        /// Outer spans are painted first, so inner ones overwrite them.
+        fn paint(self: *Layer, gpa: std.mem.Allocator, tokens: usize) !void {
+            std.mem.sort(Span, self.spans.items, {}, struct {
+                fn longer(_: void, a: Span, b: Span) bool {
+                    return a.last - a.first > b.last - b.first;
+                }
+            }.longer);
+            self.of = try gpa.alloc(u32, tokens);
+            @memset(self.of, none);
+            for (self.spans.items, 0..) |*span, i| {
+                span.parent = self.of[span.first];
+                @memset(self.of[span.from .. span.last + 1], @intCast(i));
+            }
+        }
+    };
+
+    /// `return`, `errdefer`, and blocks that end by leaving the function.
+    leaving: Layer = .{},
+    defers: Layer = .{},
+    loops: Layer = .{},
+
+    pub fn deinit(self: *FlowIndex, gpa: std.mem.Allocator) void {
+        self.leaving.deinit(gpa);
+        self.defers.deinit(gpa);
+        self.loops.deinit(gpa);
+    }
+
+    pub fn build(gpa: std.mem.Allocator, tree: *const Ast) error{OutOfMemory}!FlowIndex {
+        var out: FlowIndex = .{};
+        errdefer out.deinit(gpa);
+        var i: u32 = 1;
+        while (i < tree.nodes.len) : (i += 1) {
+            const node: Ast.Node.Index = @enumFromInt(i);
+            switch (tree.nodeTag(node)) {
+                .@"return", .@"errdefer" => try out.leaving.spans.append(gpa, spanOf(tree, node)),
+                .@"while", .while_simple, .while_cont, .@"for", .for_simple => {
+                    try out.loops.spans.append(gpa, spanOf(tree, node));
+                },
+                .block, .block_semicolon, .block_two, .block_two_semicolon => try out.addBlock(gpa, tree, node),
+                else => {},
+            }
+        }
+        try out.leaving.paint(gpa, tree.tokens.len);
+        try out.defers.paint(gpa, tree.tokens.len);
+        try out.loops.paint(gpa, tree.tokens.len);
+        return out;
+    }
+
+    fn spanOf(tree: *const Ast, node: Ast.Node.Index) Span {
+        const first = tree.firstToken(node);
+        return .{ .first = first, .last = tree.lastToken(node), .from = first };
+    }
+
+    fn addBlock(self: *FlowIndex, gpa: std.mem.Allocator, tree: *const Ast, node: Ast.Node.Index) !void {
+        var buf: [2]Ast.Node.Index = undefined;
+        const stmts = blockStmts(tree, node, &buf);
+        if (stmts.len == 0) return;
+        var span = spanOf(tree, node);
+        for (stmts) |stmt| {
+            if (tree.nodeTag(stmt) != .@"defer") continue;
+            var deferred = spanOf(tree, stmt);
+            deferred.block_end = span.last;
+            try self.defers.spans.append(gpa, deferred);
+        }
+        const end = stmts[stmts.len - 1];
+        switch (tree.nodeTag(end)) {
+            .@"return", .unreachable_literal => {},
+            .builtin_call_two, .builtin_call_two_comma => {
+                if (!std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(end)), "@panic")) return;
+            },
+            else => return,
+        }
+        var t = span.first;
+        while (t < span.last) : (t += 1) switch (tree.tokenTag(t)) {
+            .keyword_break, .keyword_continue => span.from = t + 1,
+            else => {},
+        };
+        try self.leaving.spans.append(gpa, span);
+    }
+
+    /// Is `t` on a path that leaves the function without reaching `use`?
+    fn leavesBefore(self: *const FlowIndex, t: Ast.TokenIndex, use: Ast.TokenIndex) bool {
+        const span = self.leaving.at(t) orelse return false;
+        return !span.contains(use);
+    }
+
+    /// Has what is written at `t` run by the time `use`, further on, runs?
+    fn reaches(self: *const FlowIndex, t: Ast.TokenIndex, use: Ast.TokenIndex) bool {
+        if (self.leavesBefore(t, use)) return false;
+        var deferred = self.defers.at(t);
+        while (deferred) |d| : (deferred = self.defers.at(d.block_end)) {
+            if (use <= d.last) return true;
+            // Still pending: its block has not ended.
+            if (use <= d.block_end) return false;
+        }
+        return true;
+    }
+};
+
+fn flowIndexOf(cache: *file_cache_mod.FileCache, tree: *const Ast) error{OutOfMemory}!*const FlowIndex {
+    if (cache.flow_index == null) cache.flow_index = try FlowIndex.build(cache.gpa, tree);
+    return &cache.flow_index.?;
+}
+
+/// What a mutation check needs to know about where it is asked from.
+const Scan = struct {
+    tree: *const Ast,
+    index: *const FlowIndex,
+    body: Ast.Node.Index,
+    use: Ast.TokenIndex,
+};
+
 /// What [first,last] does to the container spelled `path` ("arr",
 /// "self.items"): a method on it, a shrinking method on a parent of it
 /// (`s.pop()` for `s.items`), a write to it or through a parent, or `&` of
-/// either passed to a call.
-pub fn mutationIn(tree: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, path: []const u8) Mutation {
+/// either passed to a call.  Paths that leave before the use do not count.
+fn mutationIn(scan: Scan, first: Ast.TokenIndex, last: Ast.TokenIndex, path: []const u8) Mutation {
+    const tree = scan.tree;
     const tags = tree.tokens.items(.tag);
     var out: Mutation = .none;
+    var loops = false;
+    var fixed: ?bool = null;
     var t = first;
     while (t <= last) : (t += 1) {
+        if (tags[t] == .keyword_for or tags[t] == .keyword_while) loops = true;
         // `other.self = …` does not write `self`.
         if (t > 0 and tags[t - 1] == .period) continue;
+        if (scan.index.leavesBefore(t, scan.use)) continue;
         var end: usize = 0;
         while (end < path.len) {
             end = std.mem.indexOfScalarPos(u8, path, end + 1, '.') orelse path.len;
             const after = matchPathTokens(tree, t, last, path[0..end]) orelse continue;
             if (after > last) break;
+            if (isPointerArgument(tags, t, after)) {
+                if (fixed == null) fixed = isFixedArray(tree, scan.body, path);
+                if (!fixed.?) out = out.then(.unknown);
+                continue;
+            }
             out = out.then(mutationAt(tree, t, after, last, end == path.len));
         }
     }
+    // A removal next to a loop may be the loop's body, run any number of times.
+    if (loops and out == .removes) return .unknown;
     return out;
+}
+
+/// Is the path spelled by the tokens [t, after) handed to a call by pointer:
+/// `f(&s)`, `f(a, &s.items)`, `f(.{ &s })`?  The callee can shrink it.
+fn isPointerArgument(tags: []const std.zig.Token.Tag, t: Ast.TokenIndex, after: Ast.TokenIndex) bool {
+    if (t < 2 or tags[t - 1] != .ampersand) return false;
+    switch (tags[after]) {
+        .r_paren, .r_brace, .comma => {},
+        else => return false,
+    }
+    // Walk out through `.{ … }` literals to the call's parenthesis.
+    var i = t - 1;
+    while (i > 0) {
+        switch (tags[i - 1]) {
+            .l_paren, .l_brace, .comma, .equal => {},
+            else => return false,
+        }
+        var depth: u32 = 0;
+        while (i > 0) {
+            i -= 1;
+            switch (tags[i]) {
+                .r_paren, .r_brace, .r_bracket => depth += 1,
+                .l_paren, .l_brace, .l_bracket => {
+                    if (depth == 0) break;
+                    depth -= 1;
+                },
+                else => {},
+            }
+        }
+        if (i == 0) return false;
+        switch (tags[i]) {
+            .l_paren => return switch (tags[i - 1]) {
+                .keyword_if, .keyword_for, .keyword_while, .keyword_switch => false,
+                else => true,
+            },
+            .l_brace => {
+                if (i < 2 or tags[i - 1] != .period) return false;
+                i -= 1;
+            },
+            else => return false,
+        }
+    }
+    return false;
+}
+
+/// Is `path` declared as an array `[N]T`, or a pointer to one?  Its length
+/// cannot change.  A name is looked up in the function around `body`, then in
+/// the file; a field in every declaration of that name in the file.  All of
+/// those found must be arrays.
+fn isFixedArray(tree: *const Ast, body: Ast.Node.Index, path: []const u8) bool {
+    const dot = std.mem.lastIndexOfScalar(u8, path, '.');
+    const name = if (dot) |d| path[d + 1 ..] else path;
+    const end: Ast.TokenIndex = @intCast(tree.tokens.len - 1);
+    if (dot == null) {
+        var start = tree.firstToken(body);
+        while (start > 0 and tree.tokenTag(start) != .keyword_fn) start -= 1;
+        if (arrayDecls(tree, start, tree.lastToken(body), name)) |fixed| return fixed;
+    }
+    return arrayDecls(tree, 0, end, name) orelse false;
+}
+
+/// Are all declarations of `name` in [first,last] arrays?  Null when none.
+fn arrayDecls(tree: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, name: []const u8) ?bool {
+    const tags = tree.tokens.items(.tag);
+    var out: ?bool = null;
+    var t = first;
+    while (t < last) : (t += 1) {
+        if (tags[t] != .identifier or !std.mem.eql(u8, tree.tokenSlice(t), name)) continue;
+        const declared = t > 0 and (tags[t - 1] == .keyword_var or tags[t - 1] == .keyword_const);
+        var at = t + 2;
+        if (tags[t + 1] == .colon) {
+            // `name: *const [4]u8`
+            if (at < last and tags[at] == .asterisk) at += 1;
+            if (at < last and tags[at] == .keyword_const) at += 1;
+        } else if (!(declared and tags[t + 1] == .equal)) {
+            // A capture declares the name too.
+            if (t > 0 and (tags[t - 1] == .pipe or (tags[t - 1] == .asterisk and t > 1 and tags[t - 2] == .pipe))) return false;
+            continue;
+        }
+        const array = if (tags[t + 1] == .equal and tags[at] == .identifier)
+            breaksWithArray(tree, at, last)
+        else
+            at < last and tags[at] == .l_bracket and
+                tags[at + 1] != .r_bracket and tags[at + 1] != .asterisk;
+        if (!array) return false;
+        out = true;
+    }
+    return out;
+}
+
+/// Is `label` the start of `label: { … break :label x; }` with every such `x`
+/// an array declared in the block?
+fn breaksWithArray(tree: *const Ast, label: Ast.TokenIndex, last: Ast.TokenIndex) bool {
+    const tags = tree.tokens.items(.tag);
+    if (label + 2 >= last or tags[label + 1] != .colon or tags[label + 2] != .l_brace) return false;
+    const end = deferEnd(tree, label + 1, last);
+    var found = false;
+    var t = label + 3;
+    while (t + 3 < end) : (t += 1) {
+        if (tags[t] != .keyword_break or tags[t + 1] != .colon or
+            !std.mem.eql(u8, tree.tokenSlice(t + 2), tree.tokenSlice(label))) continue;
+        if (tags[t + 3] != .identifier or tags[t + 4] != .semicolon) return false;
+        if (!(arrayDecls(tree, label + 3, end, tree.tokenSlice(t + 3)) orelse false)) return false;
+        found = true;
+    }
+    return found;
 }
 
 /// The effect of the path (or parent of it, when not `whole`) spelled by the
@@ -1811,9 +2095,6 @@ fn mutationAt(tree: *const Ast, t: Ast.TokenIndex, after: Ast.TokenIndex, last: 
     const tags = tree.tokens.items(.tag);
     // `var x = …` declares `x`.
     if (t > 0 and (tags[t - 1] == .keyword_var or tags[t - 1] == .keyword_const)) return .none;
-    // `f(&s)`, `f(a, &s.items)`: the callee gets a pointer it can shrink through.
-    if (t > 1 and tags[t - 1] == .ampersand and (tags[t - 2] == .l_paren or tags[t - 2] == .comma) and
-        after <= last and (tags[after] == .r_paren or tags[after] == .comma)) return .unknown;
     switch (tags[after]) {
         .period_asterisk => return if (after < last and isAssignOp(tags[after + 1])) .unknown else .none,
         .period => {
@@ -1832,6 +2113,11 @@ fn mutationAt(tree: *const Ast, t: Ast.TokenIndex, after: Ast.TokenIndex, last: 
             if (!std.mem.eql(u8, member, "len")) return .unknown;
             if (tags[after + 2] == .plus_equal) return .grows;
             if (tags[after + 2] == .minus_equal and after + 3 <= last and tags[after + 3] == .number_literal) {
+                // Only a literal that is the whole subtrahend: not `1 + k`.
+                switch (tree.tokenTag(after + 4)) {
+                    .semicolon, .comma, .r_paren, .r_brace, .keyword_else => {},
+                    else => return .unknown,
+                }
                 const k = std.fmt.parseInt(u64, tree.tokenSlice(after + 3), 0) catch return .unknown;
                 return .{ .removes = k };
             }
@@ -1844,12 +2130,13 @@ fn mutationAt(tree: *const Ast, t: Ast.TokenIndex, after: Ast.TokenIndex, last: 
 /// Apply [first,last] to the container facts.  Removing elements lowers a
 /// proven minimum length; every other mutation drops the fact.
 fn applyMutations(o: *Oracle, first: Ast.TokenIndex, last: Ast.TokenIndex, st: *State) error{OutOfMemory}!void {
-    const tree = o.tree;
+    if (st.containers.keys.items.len == 0 and st.aliases.items.len == 0) return;
+    const scan = try o.scan();
     var i: usize = 0;
     while (i < st.containers.keys.items.len) {
         const path = st.containers.keys.items[i];
         const min = st.minLenOf(path) orelse 1;
-        switch (mutationIn(tree, first, last, path)) {
+        switch (mutationIn(scan, first, last, path)) {
             .none => {
                 i += 1;
                 continue;
@@ -1865,14 +2152,14 @@ fn applyMutations(o: *Oracle, first: Ast.TokenIndex, last: Ast.TokenIndex, st: *
         st.dropMinLen(path);
         _ = st.containers.keys.swapRemove(i);
     }
-    dropStaleAliases(tree, first, last, st);
+    dropStaleAliases(scan, first, last, st);
 }
 
 /// A mutated container stales any `n = c.len` length snapshot.
-fn dropStaleAliases(tree: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, st: *State) void {
+fn dropStaleAliases(scan: Scan, first: Ast.TokenIndex, last: Ast.TokenIndex, st: *State) void {
     var i: usize = 0;
     while (i < st.aliases.items.len) {
-        if (mutationIn(tree, first, last, st.aliases.items[i].container) != .none) {
+        if (mutationIn(scan, first, last, st.aliases.items[i].container) != .none) {
             _ = st.aliases.swapRemove(i);
         } else i += 1;
     }
@@ -1881,74 +2168,91 @@ fn dropStaleAliases(tree: *const Ast, first: Ast.TokenIndex, last: Ast.TokenInde
 /// Drop every fact about a container the token range mutates (used where
 /// the range may run any number of times).
 fn dropContainersMutatedInTokens(
-    tree: *const Ast,
+    scan: Scan,
     first: Ast.TokenIndex,
     last: Ast.TokenIndex,
     st: *State,
 ) void {
     var i: usize = 0;
     while (i < st.containers.keys.items.len) {
-        if (mutationIn(tree, first, last, st.containers.keys.items[i]) != .none) {
+        if (mutationIn(scan, first, last, st.containers.keys.items[i]) != .none) {
             _ = st.containers.keys.swapRemove(i);
         } else i += 1;
     }
     var m: usize = 0;
     while (m < st.min_lens.items.len) {
-        if (mutationIn(tree, first, last, st.min_lens.items[m].path) != .none) {
+        if (mutationIn(scan, first, last, st.min_lens.items[m].path) != .none) {
             _ = st.min_lens.swapRemove(m);
         } else m += 1;
     }
-    dropStaleAliases(tree, first, last, st);
+    dropStaleAliases(scan, first, last, st);
 }
 
-/// The last token in `body` from which the length of `path` may have gone
-/// down by the time `use` runs, or null when it cannot have.  That is the
-/// latest shrink written before the use, or the start of a loop that holds
-/// the use and shrinks after it (the next pass).  A `defer` or `errdefer`
-/// counts only once its block has closed.
-pub fn lastShrinkBefore(tree: *const Ast, body: Ast.Node.Index, path: []const u8, use: Ast.TokenIndex) ?Ast.TokenIndex {
-    const tags = tree.tokens.items(.tag);
-    const first = tree.firstToken(body);
-    var out: ?Ast.TokenIndex = null;
-    var t = first;
-    while (t < use) : (t += 1) {
-        if (tags[t] == .keyword_defer or tags[t] == .keyword_errdefer) {
-            const stop = deferEnd(tree, t, tree.lastToken(body));
-            // Does the block that holds the `defer` still hold the use?
-            var depth: u32 = 0;
-            var j = stop + 1;
-            while (j < use) : (j += 1) {
-                if (tags[j] == .l_brace) depth += 1 else if (tags[j] == .r_brace) {
-                    if (depth == 0) break;
-                    depth -= 1;
-                }
-            }
-            if (j >= use) {
-                t = stop;
-                continue;
-            }
-        }
-        if (isShrinkAt(tree, t, use, path)) out = t;
+/// Where each container of one function body may shrink.  The body is
+/// scanned once per container, however many subscripts ask.
+pub const Shrinks = struct {
+    gpa: std.mem.Allocator,
+    tree: *const Ast,
+    cache: *file_cache_mod.FileCache,
+    body: Ast.Node.Index,
+    by_path: std.StringHashMapUnmanaged(std.ArrayListUnmanaged(Ast.TokenIndex)) = .empty,
+
+    pub fn deinit(self: *Shrinks) void {
+        var it = self.by_path.valueIterator();
+        while (it.next()) |list| list.deinit(self.gpa);
+        self.by_path.deinit(self.gpa);
     }
-    var i: u32 = 1;
-    while (i < tree.nodes.len) : (i += 1) {
-        const node: Ast.Node.Index = @enumFromInt(i);
-        switch (tree.nodeTag(node)) {
-            .@"while", .while_simple, .while_cont, .@"for", .for_simple => {},
-            else => continue,
+
+    fn tokensFor(self: *Shrinks, path: []const u8) error{OutOfMemory}![]const Ast.TokenIndex {
+        const entry = try self.by_path.getOrPut(self.gpa, path);
+        if (entry.found_existing) return entry.value_ptr.items;
+        entry.value_ptr.* = .empty;
+        if (isFixedArray(self.tree, self.body, path)) return &.{};
+        const last = self.tree.lastToken(self.body);
+        var t = self.tree.firstToken(self.body);
+        while (t < last) : (t += 1) {
+            if (isShrinkAt(self.tree, t, last, path)) try entry.value_ptr.append(self.gpa, t);
         }
-        const lo = tree.firstToken(node);
-        const hi = tree.lastToken(node);
-        if (lo < first or lo >= use or hi <= use or (out != null and lo <= out.?)) continue;
-        var after = use + 1;
-        while (after <= hi) : (after += 1) {
-            if (!isShrinkAt(tree, after, hi, path)) continue;
-            out = lo;
+        return entry.value_ptr.items;
+    }
+
+    /// The last token from which the length of `path` may have gone down by
+    /// the time `use` runs, or null when it cannot have.  That is the latest
+    /// shrink written before the use that reaches it, or the start of a loop
+    /// that holds the use and shrinks after it (the next pass).
+    pub fn lastBefore(self: *Shrinks, path: []const u8, use: Ast.TokenIndex) error{OutOfMemory}!?Ast.TokenIndex {
+        const shrinks = try self.tokensFor(path);
+        if (shrinks.len == 0) return null;
+        const index = try flowIndexOf(self.cache, self.tree);
+        const split = std.sort.lowerBound(Ast.TokenIndex, shrinks, use, struct {
+            fn order(at: Ast.TokenIndex, t: Ast.TokenIndex) std.math.Order {
+                return std.math.order(at, t);
+            }
+        }.order);
+        var out: ?Ast.TokenIndex = null;
+        var i = split;
+        while (i > 0) {
+            i -= 1;
+            if (!index.reaches(shrinks[i], use)) continue;
+            out = shrinks[i];
             break;
         }
+        for (shrinks[split..]) |t| {
+            if (t == use or index.leavesBefore(t, use)) continue;
+            // The innermost loop around both starts last.
+            var loop = index.loops.at(use);
+            while (loop) |span| {
+                if (t <= span.last) {
+                    if (out == null or span.first > out.?) out = span.first;
+                    break;
+                }
+                loop = if (span.parent == FlowIndex.none) null else index.loops.spans.items[span.parent];
+            }
+            break;
+        }
+        return out;
     }
-    return out;
-}
+};
 
 fn isShrinkAt(tree: *const Ast, t: Ast.TokenIndex, last: Ast.TokenIndex, path: []const u8) bool {
     if (t > 0 and tree.tokenTag(t - 1) == .period) return false;
@@ -1957,6 +2261,7 @@ fn isShrinkAt(tree: *const Ast, t: Ast.TokenIndex, last: Ast.TokenIndex, path: [
         end = std.mem.indexOfScalarPos(u8, path, end + 1, '.') orelse path.len;
         const after = matchPathTokens(tree, t, last, path[0..end]) orelse continue;
         if (after > last) return false;
+        if (isPointerArgument(tree.tokens.items(.tag), t, after)) return true;
         if (mutationAt(tree, t, after, last, end == path.len).mayShrink()) return true;
     }
     return false;

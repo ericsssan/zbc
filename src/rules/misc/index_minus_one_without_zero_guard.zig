@@ -76,7 +76,7 @@
 //!      not look at the type, so it also silences sentinel-terminated slices.
 //!
 //!   Checks 1-7 do not follow a shrink.  When `c` in `c[c.len - 1]` may have
-//!   shrunk before the subscript (`value_range.lastShrinkBefore`), only the
+//!   shrunk before the subscript (`value_range.Shrinks`), only the
 //!   oracle, an `and` guard or `[0]` access after the last shrink, and the
 //!   previous-statement checks (6, 8) can suppress.
 //!
@@ -514,6 +514,9 @@ fn checkBody(
     var guarded = try collectGuardedRanges(gpa, tree, first, last, ctx);
     defer guarded.deinit(gpa);
 
+    var shrinks: value_range.Shrinks = .{ .gpa = gpa, .tree = tree, .cache = cache, .body = body };
+    defer shrinks.deinit();
+
     var t: Ast.TokenIndex = first;
     while (t + 4 <= last) : (t += 1) {
         if (tags[t] == .keyword_fn) {
@@ -588,7 +591,7 @@ fn checkBody(
             // `constants.X` is a comptime namespace in Zig; subscripts are safe.
             if (std.mem.eql(u8, outer_name, "constants")) continue;
             if (std.mem.eql(u8, idx_name, "len")) {
-                if (value_range.lastShrinkBefore(tree, body, outer_name, t)) |shrink| {
+                if (try shrinks.lastBefore(outer_name, t)) |shrink| {
                     const names = [_][]const u8{ outer_name, idx_name };
                     if (provenAfterShrink(gpa, tree, body, cache, outer_name, &names, shrink, t)) continue;
                     try report(gpa, problems, tree, t, idx_name);
@@ -642,7 +645,7 @@ fn checkBody(
             // oracle's source-substring keys).
             const starts = tree.tokens.items(.start);
             const path = tree.source[starts[t + 1] .. starts[t + 3] + tree.tokenSlice(t + 3).len];
-            if (value_range.lastShrinkBefore(tree, body, path, t)) |shrink| {
+            if (try shrinks.lastBefore(path, t)) |shrink| {
                 const names = [_][]const u8{ recv_name, field_name, "len" };
                 if (provenAfterShrink(gpa, tree, body, cache, path, &names, shrink, t)) continue;
                 try reportC(gpa, problems, tree, t, recv_name, field_name);
@@ -4936,4 +4939,117 @@ test "index-minus-one-without-zero-guard: evidence after the last shrink still c
     try expectLast(false, "_ = s.pop();\nwhile (s.items.len > k and s.items[s.items.len - 1] == 0) {\n_ = s.pop();\n}");
     try expectLast(true, "while (k > 0) {\n_ = s.items[s.items.len - 1];\n_ = s.pop();\n}");
     try expectLast(true, "const a = s.items.len > k and s.pop() != null;\n_ = a;\nreturn s.items[s.items.len - 1];");
+}
+
+test "index-minus-one-without-zero-guard: only a whole literal subtrahend keeps a guard" {
+    const guard = "if (s.items.len < 2) return 0;\n";
+    const last = "return s.items[s.items.len - 1];";
+    try expectLast(false, guard ++ "s.items.len -= 1;\n" ++ last);
+    try expectLast(true, guard ++ "s.items.len -= 1 + k;\n" ++ last);
+    try expectLast(true, guard ++ "s.items.len -= 1 * 8;\n" ++ last);
+    try expectLast(true, guard ++ "s.items.len -= 1 << 3;\n" ++ last);
+}
+
+test "index-minus-one-without-zero-guard: a removal in a nested loop is unbounded" {
+    const guard = "if (s.items.len < 2) return 0;\n";
+    const last = "return s.items[s.items.len - 1];";
+    const drain = "for (0..k) |_| {\n_ = s.pop();\n}";
+    try expectLast(true, guard ++ "f() catch {\n" ++ drain ++ "\n};\n" ++ last);
+    try expectLast(true, guard ++ "nosuspend {\n" ++ drain ++ "\n}\n" ++ last);
+    try expectLast(true, guard ++ "run({\n" ++ drain ++ "\n});\n" ++ last);
+    try expectLast(true, guard ++ "f() catch {\nwhile (k > 0) _ = s.pop();\n};\n" ++ last);
+    try expectLast(true, guard ++ "{\ndefer for (0..k) |_| {\n_ = s.pop();\n};\n}\n" ++ last);
+}
+
+test "index-minus-one-without-zero-guard: a shrink on a leaving path does not reach the use" {
+    const guard = "if (s.items.len == 0) return 0;\n";
+    const last = "return s.items[s.items.len - 1];";
+    const leave = "{\n_ = s.pop();\nreturn 0;\n}";
+    const bodies = .{
+        "f() catch |e| {\n_ = s.pop();\nreturn e;\n};\n",
+        "_ = f() orelse " ++ leave ++ ";\n",
+        "switch (k) {\n0 => " ++ leave ++ ",\nelse => {},\n}\n",
+        "switch (k) {\n0 => return s.pop().?,\nelse => {},\n}\n",
+        "for (0..k) |_| {\nif (k == 1) " ++ leave ++ "\n}\n",
+        "while (next()) {\nif (k == 1) return s.pop().?;\n}\n",
+        "errdefer _ = s.pop();\n",
+    };
+    inline for (bodies) |body| try expectLast(false, guard ++ body ++ last);
+    // A guard only the token checks follow.
+    try expectLast(false, "const n = s.items.len;\nif (n == 0 or s.items.len == 0) return 0;\nf() catch " ++ leave ++ ";\n" ++ last);
+    // The use is on the leaving path, or the path can be left by `break`.
+    try expectLast(true, guard ++ "if (k == 0) {\n_ = s.pop();\nreturn s.items[s.items.len - 1];\n}");
+    try expectLast(true, guard ++ "while (next()) {\n_ = s.pop();\nif (k == 1) break;\nreturn 0;\n}\n" ++ last);
+}
+
+test "index-minus-one-without-zero-guard: a fixed array cannot shrink" {
+    try testing.expectNoFire(check,
+        \\fn f() u8 {
+        \\    var buf: [4]u8 = undefined;
+        \\    buf[0] = 0;
+        \\    fill(&buf);
+        \\    return buf[buf.len - 1];
+        \\}
+    );
+    try testing.expectNoFire(check,
+        \\fn f() u8 {
+        \\    var buf = [_]u8{0} ** 4;
+        \\    buf[0] = 1;
+        \\    fill(.{ .out = &buf });
+        \\    return buf[buf.len - 1];
+        \\}
+    );
+    try testing.expectNoFire(check,
+        \\const S = struct { buf: [4]u8 };
+        \\fn f(s: *S) u8 {
+        \\    s.buf[0] = 0;
+        \\    fill(&s.buf);
+        \\    return s.buf[s.buf.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\fn f(list: []u8) u8 {
+        \\    var buf = list;
+        \\    buf[0] = 0;
+        \\    fill(&buf);
+        \\    return buf[buf.len - 1];
+        \\}
+    );
+}
+
+test "index-minus-one-without-zero-guard: an array built in a labelled block" {
+    try testing.expectNoFire(check,
+        \\fn f() u8 {
+        \\    var sorted = blk: {
+        \\        var fields: [4]u8 = undefined;
+        \\        fill(&fields);
+        \\        break :blk fields;
+        \\    };
+        \\    sort(&sorted);
+        \\    _ = sorted[0];
+        \\    return sorted[sorted.len - 1];
+        \\}
+    );
+}
+
+test "index-minus-one-without-zero-guard: a pointer inside a literal argument" {
+    const guard = "if (s.items.len == 0) return 0;\n";
+    const last = "return s.items[s.items.len - 1];";
+    try expectLast(true, guard ++ "drain(.{&s});\n" ++ last);
+    try expectLast(true, guard ++ "drain(k, .{ k, &s });\n" ++ last);
+    try expectLast(true, guard ++ "drain(.{ .list = &s });\n" ++ last);
+    try expectLast(true, guard ++ "drain(.{ .a = .{ .list = &s } });\n" ++ last);
+    try expectLast(false, guard ++ "const all = [_]*List{&s};\n_ = all;\n" ++ last);
+}
+
+test "index-minus-one-without-zero-guard: many shrinks and defers" {
+    const gpa = std.testing.allocator;
+    var src: std.ArrayListUnmanaged(u8) = .empty;
+    defer src.deinit(gpa);
+    try src.appendSlice(gpa, "fn f(s: *List) u8 {\n");
+    for (0..200) |_| try src.appendSlice(gpa, "defer _ = s.pop();\n_ = s.pop();\n_ = s.items[s.items.len - 1];\n");
+    try src.appendSlice(gpa, "return 0;\n}\n");
+    var problems = try testing.runRule(gpa, check, src.items);
+    defer testing.freeProblems(gpa, &problems);
+    try std.testing.expectEqual(200, problems.items.len);
 }

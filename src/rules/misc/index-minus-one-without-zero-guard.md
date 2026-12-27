@@ -63,16 +63,43 @@ _ = s.items[s.items.len - 1]; // fires
 
 A shrink is a removing, clearing, resizing or ownership-taking method
 (`pop`, `swapRemove`, `orderedRemove`, `clearRetainingCapacity`, `resize`,
-`toOwnedSlice`, …) on `c` or on what holds it, a write to `c` or `c.len`, or
-`&c` or `&s` passed to a call.  Removing one element keeps a guard of two or
-more (`if (s.items.len < 2) return;`), and a new guard after the shrink
-counts.  A call that receives a pointer without `&` (`drain(s)`), and a
-method with another name (`s.drain()`), are not tracked.
+`toOwnedSlice`, …) on `c` or on what holds it, a write to `c`, to `c.len` or
+through a parent (`self.* = .{};`), or `&c` or `&s` passed to a call, also
+inside a literal (`drain(.{ &s })`).  Removing one element keeps a guard of
+two or more (`if (s.items.len < 2) return;`), and a new guard after the shrink
+counts.
+
+A shrink on a path that leaves the function does not count after that path:
+
+```zig
+if (s.items.len == 0) return;
+f() catch |err| {
+    _ = s.pop();
+    return err;
+};
+_ = s.items[s.items.len - 1]; // silent
+```
+
+A fixed array cannot shrink, so `fill(&buf)` keeps a guard on `buf`.  It is
+recognised by its declaration: an `[N]T` type, an array literal, or a labelled
+block that breaks with one of those.
+
+Not tracked: a call that receives a pointer without `&` (`drain(s)`), and a
+method with another name (`s.drain()`).
+
+Reported although safe:
+
+- an element is removed and one appended back (`_ = s.pop();
+  s.appendAssumeCapacity(x);`);
+- a loop drains to a length above zero (`while (s.items.len > 1) _ = s.pop();`);
+- a resize grows the container (`try s.resize(gpa, s.items.len + 1);`);
+- a fixed array declared through an alias (`const Buf = [4]u8;`) is passed by
+  `&`.
 
 After a shrink, guards and asserts that the value-range oracle follows, a
 new `c.len += 1`, an element access in the previous statement, and an `and`
 guard or `c[0]` written after the shrink count.  The other looser heuristics
-do not.
+do not, so a guard the oracle cannot follow no longer counts.
 
 A `const N = 64;` (any positive integer literal) in a container around the
 subscript makes `N - 1` safe.

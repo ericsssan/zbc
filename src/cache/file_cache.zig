@@ -67,6 +67,8 @@ pub const FileCache = struct {
     line_offsets: []const u32 = &.{},
     /// Built by the value-range oracle on its first container-const query.
     positive_consts: ?value_range.PositiveConsts = null,
+    /// Built on the first check for a container shrink.
+    flow_index: ?value_range.FlowIndex = null,
     /// True for the throwaway cache `summaryByMethodCrossFile` builds
     /// over a foreign file to resolve that file's own transitive takes.
     /// Such a cache never builds another one, which caps the nesting of
@@ -282,6 +284,7 @@ pub const FileCache = struct {
         if (self.line_offsets.len > 0) self.gpa.free(self.line_offsets);
         if (self.file_model) |*m| m.deinit();
         if (self.positive_consts) |*c| c.deinit(self.gpa);
+        if (self.flow_index) |*c| c.deinit(self.gpa);
         if (self.summary_arena) |*a| a.deinit();
         var it = self.bindings.valueIterator();
         while (it.next()) |b| b.deinit();
