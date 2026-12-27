@@ -296,3 +296,13 @@ test "divmod-by-len: #63 dotted assert fact without a call is silent" {
         \\
     );
 }
+
+test "divmod-by-len-without-nonempty-guard: replacing the parent drops a length guard" {
+    try testing.expectFires(check, R,
+        \\fn slot(self: *List, h: usize) usize {
+        \\    if (self.items.len == 0) return 0;
+        \\    self.* = .{};
+        \\    return h / self.items.len;
+        \\}
+    );
+}

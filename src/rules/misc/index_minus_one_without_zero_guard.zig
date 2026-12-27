@@ -20,6 +20,10 @@
 //!
 //! Suppression:
 //!
+//!   The value-range oracle (`flow/value_range.zig`, which documents its facts)
+//!   answers for guards, asserts and container constants.  The token checks
+//!   below run alongside it.
+//!
 //!   1. Same-expression `and`-guard (window 15): `GUARD_IDENT (> N | >= N | !=) 0
 //!      keyword_and` immediately before the array identifier.
 //!      Covers `x > 0`, `x >= 1`, `x > 1`, `x != 0` and buf[x - 1]`.
@@ -70,6 +74,10 @@
 //!
 //!   7. Zero access (window 40): `IDENT [ 0 ]` before the subscript.  It does
 //!      not look at the type, so it also silences sentinel-terminated slices.
+//!
+//!   8. Length growth: the previous statement is `c.len += N`, N a positive
+//!      integer literal (`+=` cannot wrap), and this one has no call, block,
+//!      loop, `defer`, `errdefer` or `asm` (`collectAfterLengthGrowth`).
 
 const std = @import("std");
 const Ast = std.zig.Ast;
@@ -255,10 +263,8 @@ pub fn check(
             const stmts = tree.blockStatements(&block_buf, node) orelse continue;
             if (stmts.len < 2) continue;
             for (stmts[0 .. stmts.len - 1], stmts[1..]) |previous, next| {
-                if (lastElementAfterLengthIncrement(tree, previous, next)) |bracket| {
-                    try adjacent_proven.put(gpa, bracket, {});
-                }
                 try collectAfterElementAccess(gpa, tree, previous, next, &adjacent_proven);
+                try collectAfterLengthGrowth(gpa, tree, previous, next, &adjacent_proven);
             }
         }
     }
@@ -268,40 +274,6 @@ pub fn check(
     while (fns.next(&proto_buf)) |fn_entry| {
         try checkBody(gpa, tree, fn_entry.body, problems, &ctx, cache, &ident_nodes, &adjacent_proven);
     }
-}
-
-/// A direct return of the last element (or its address) immediately after
-/// `receiver.field.len += 1` observes the incremented slice length. The
-/// matching subscript makes `.len` a slice length, and plain addition can
-/// only reach the next statement without overflowing. Adjacent statements
-/// in one block exclude conditional increments and intervening mutations.
-fn lastElementAfterLengthIncrement(
-    tree: *const Ast,
-    previous: Ast.Node.Index,
-    next: Ast.Node.Index,
-) ?Ast.TokenIndex {
-    if (tree.nodeTag(previous) != .assign_add or tree.nodeTag(next) != .@"return") return null;
-    const lhs, const addend = tree.nodeData(previous).node_and_node;
-    if (tree.nodeTag(addend) != .number_literal or !std.mem.eql(u8, tree.getNodeSource(addend), "1")) return null;
-
-    const operand = tree.nodeData(next).opt_node.unwrap() orelse return null;
-    const access = if (tree.nodeTag(operand) == .address_of) tree.nodeData(operand).node else operand;
-    if (tree.nodeTag(access) != .array_access) return null;
-    const slice, const index = tree.nodeData(access).node_and_node;
-    if (tree.nodeTag(slice) != .field_access or tree.nodeTag(index) != .sub) return null;
-    const root, _ = tree.nodeData(slice).node_and_token;
-    if (tree.nodeTag(root) != .identifier) return null;
-
-    const length, const subtrahend = tree.nodeData(index).node_and_node;
-    if (tree.nodeTag(subtrahend) != .number_literal or !std.mem.eql(u8, tree.getNodeSource(subtrahend), "1")) return null;
-    const slice_source = tree.getNodeSource(slice);
-    for ([_]Ast.Node.Index{ lhs, length }) |field| {
-        if (tree.nodeTag(field) != .field_access) return null;
-        const base, const name = tree.nodeData(field).node_and_token;
-        if (!std.mem.eql(u8, tree.tokenSlice(name), "len") or
-            !std.mem.eql(u8, tree.getNodeSource(base), slice_source)) return null;
-    }
-    return tree.nodeMainToken(access);
 }
 
 /// `const x = c[k];` or `c[k] = v;` only completes when `k` is in bounds, so
@@ -321,13 +293,50 @@ fn collectAfterElementAccess(
     const slice, _ = tree.nodeData(access).node_and_node;
     if (!isStraightLine(tree, previous) or !isStraightLine(tree, next)) return;
 
+    var found: std.ArrayListUnmanaged(Ast.TokenIndex) = .empty;
+    defer found.deinit(gpa);
+    try findLastElementSubscripts(gpa, tree, slice, next, &found);
+    if (found.items.len == 0 or !isDeclaredPlainSlice(tree, slice)) return;
+    for (found.items) |t| try out.put(gpa, t, {});
+}
+
+/// After `c.len += <positive literal>`, the next statement sees `c.len >= 1`.
+/// It must be straight-line: a call can shrink `c` first, and a block can too,
+/// while a `defer` or `errdefer` also runs after later shrinks.
+fn collectAfterLengthGrowth(
+    gpa: std.mem.Allocator,
+    tree: *const Ast,
+    previous: Ast.Node.Index,
+    next: Ast.Node.Index,
+    out: *std.AutoHashMapUnmanaged(Ast.TokenIndex, void),
+) !void {
+    if (tree.nodeTag(previous) != .assign_add) return;
+    const lhs, const addend = tree.nodeData(previous).node_and_node;
+    if (tree.nodeTag(lhs) != .field_access or tree.nodeTag(addend) != .number_literal) return;
+    const amount = std.fmt.parseInt(u64, tree.getNodeSource(addend), 0) catch return;
+    const slice, const field = tree.nodeData(lhs).node_and_token;
+    if (amount == 0 or !std.mem.eql(u8, tree.tokenSlice(field), "len")) return;
+    if (!isStraightLine(tree, next)) return;
+
+    var found: std.ArrayListUnmanaged(Ast.TokenIndex) = .empty;
+    defer found.deinit(gpa);
+    try findLastElementSubscripts(gpa, tree, slice, next, &found);
+    for (found.items) |t| try out.put(gpa, t, {});
+}
+
+/// The `[` of each `[ slice . len - 1 ]` in statement `stmt`.
+fn findLastElementSubscripts(
+    gpa: std.mem.Allocator,
+    tree: *const Ast,
+    slice: Ast.Node.Index,
+    stmt: Ast.Node.Index,
+    found: *std.ArrayListUnmanaged(Ast.TokenIndex),
+) !void {
     const tags = tree.tokens.items(.tag);
     const first = tree.firstToken(slice);
     const width = tree.lastToken(slice) - first + 1;
-    const last = tree.lastToken(next);
-    var known_plain: ?bool = null;
-    var t = tree.firstToken(next);
-    // `[ slice . len - 1 ]`
+    const last = tree.lastToken(stmt);
+    var t = tree.firstToken(stmt);
     while (t + width + 5 <= last) : (t += 1) {
         if (tags[t] != .l_bracket) continue;
         const dot = t + 1 + width;
@@ -337,10 +346,7 @@ fn collectAfterElementAccess(
         for (0..width) |i| {
             const offset: u32 = @intCast(i);
             if (!std.mem.eql(u8, tree.tokenSlice(first + offset), tree.tokenSlice(t + 1 + offset))) break;
-        } else {
-            if (known_plain == null) known_plain = isDeclaredPlainSlice(tree, slice);
-            if (known_plain.?) try out.put(gpa, t, {});
-        }
+        } else try found.append(gpa, t);
     }
 }
 
@@ -1859,6 +1865,8 @@ fn writtenBetween(
             if (part + 1 >= t or tags[part] != .identifier or
                 !std.mem.eql(u8, tree.tokenSlice(part), name)) break;
             if (isAssignTok(tags[part + 1])) return true;
+            // `self.* = …` replaces every field.
+            if (tags[part + 1] == .period_asterisk and isAssignTok(tags[part + 2])) return true;
             if (tags[part + 1] != .period) break;
             part += 2;
         }
@@ -4656,5 +4664,144 @@ test "index-minus-one-without-zero-guard: element access that does not prove non
         \\        return head + @atomicRmw(usize, &self.bytes.len, .Xchg, 0, .seq_cst) + self.bytes[self.bytes.len - 1];
         \\    }
         \\};
+    );
+}
+
+test "index-minus-one-without-zero-guard: positive container const is nonzero" {
+    try testing.expectNoFire(check,
+        \\const page_len: usize = 64;
+        \\fn last(buf: []u8) u8 {
+        \\    return buf[page_len - 1];
+        \\}
+    );
+    try testing.expectNoFire(check,
+        \\const Pool = struct {
+        \\    const len = 0x10;
+        \\    fn last(buf: []u8) u8 {
+        \\        return buf[len - 1];
+        \\    }
+        \\};
+    );
+    // Zero, `var`, and a const of a container that does not enclose the use.
+    try testing.expectFires(check, R,
+        \\var page_len: usize = 64;
+        \\fn last(buf: []u8) u8 {
+        \\    return buf[page_len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\const page_len: usize = 0;
+        \\fn last(buf: []u8) u8 {
+        \\    return buf[page_len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\const Other = struct { const n = 4; };
+        \\fn last(buf: []u8, n: usize) u8 {
+        \\    return buf[n - 1];
+        \\}
+    );
+}
+
+test "index-minus-one-without-zero-guard: length growth proves the next statement" {
+    try testing.expectNoFire(check,
+        \\fn push(q: *Queue, elem: u8) void {
+        \\    q.items.len += 1;
+        \\    q.items[q.items.len - 1] = elem;
+        \\}
+    );
+    // Also when the two statements sit in a nested block.
+    try testing.expectNoFire(check,
+        \\fn push(q: *Queue) u8 {
+        \\    q.reserve() catch {
+        \\        q.items.len += 1;
+        \\        return q.items[q.items.len - 1];
+        \\    };
+        \\    switch (q.mode) {
+        \\        .a => {
+        \\            q.items.len += 1;
+        \\            return q.items[q.items.len - 1];
+        \\        },
+        \\        else => return 0,
+        \\    }
+        \\}
+    );
+    // A call may shrink the slice, before the statement or inside it.
+    try testing.expectFires(check, R,
+        \\fn push(q: *Queue, elem: u8) void {
+        \\    q.items.len += 1;
+        \\    q.clear();
+        \\    q.items[q.items.len - 1] = elem;
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\fn push(q: *Queue) void {
+        \\    q.items.len += 1;
+        \\    q.items[q.items.len - 1] = q.takeAll();
+        \\}
+    );
+}
+
+test "index-minus-one-without-zero-guard: length growth does not reach into a later-running or shrinking statement" {
+    try testing.expectFires(check, R,
+        \\fn push(q: *Queue) !void {
+        \\    q.items.len += 1;
+        \\    errdefer q.items[q.items.len - 1] = 0;
+        \\    q.items.len -= 1;
+        \\    return error.Full;
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\fn push(q: *Queue) void {
+        \\    q.items.len += 1;
+        \\    defer q.items[q.items.len - 1] = 0;
+        \\    q.items.len -= 1;
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\fn push(q: *Queue, o: ?u8) void {
+        \\    q.items.len += 1;
+        \\    const v = o orelse {
+        \\        q.items.len = 0;
+        \\        q.items[q.items.len - 1] = 0;
+        \\        return;
+        \\    };
+        \\    q.items[0] = v;
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\fn push(self: *List, reset: bool) u8 {
+        \\    self.items.len += 1;
+        \\    if (reset) {
+        \\        self.* = .{};
+        \\        return self.items[self.items.len - 1];
+        \\    }
+        \\    return 0;
+        \\}
+    );
+}
+
+test "index-minus-one-without-zero-guard: replacing the parent drops a length guard" {
+    try testing.expectFires(check, R,
+        \\fn last(self: *List) u8 {
+        \\    if (self.items.len == 0) return 0;
+        \\    self.* = .{};
+        \\    return self.items[self.items.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\fn last(a: *List, b: *List) u8 {
+        \\    var self = a;
+        \\    if (self.items.len == 0) return 0;
+        \\    self = b;
+        \\    return self.items[self.items.len - 1];
+        \\}
+    );
+    try testing.expectNoFire(check,
+        \\fn last(self: *List, other: *Owner) u8 {
+        \\    if (self.items.len == 0) return 0;
+        \\    other.self = null;
+        \\    return self.items[self.items.len - 1];
+        \\}
     );
 }

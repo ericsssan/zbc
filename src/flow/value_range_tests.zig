@@ -1067,3 +1067,31 @@ test "nonzero: #63 and else-arm needs every conjunct" {
         \\
     , "i", "buf"));
 }
+
+test "nonzero: positive const of an enclosing container" {
+    try std.testing.expect(try proveAt(
+        \\const n: usize = 4;
+        \\fn f(buf: []const u8) u8 {
+        \\    return buf[n - 1];
+        \\}
+        \\
+    , "n", "buf"));
+    try std.testing.expect(!try proveAt(
+        \\const n: usize = compute();
+        \\fn f(buf: []const u8) u8 {
+        \\    return buf[n - 1];
+        \\}
+        \\
+    , "n", "buf"));
+}
+
+test "nonempty: replacing the container through a parent drops the guard" {
+    try std.testing.expect(!try proveNonemptyAt(
+        \\fn f(c: *C) u8 {
+        \\    if (c.s.len == 0) return 0;
+        \\    c.* = .{};
+        \\    return s[c.s.len - 1];
+        \\}
+        \\
+    , "c.s", "s"));
+}

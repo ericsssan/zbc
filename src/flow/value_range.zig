@@ -32,8 +32,12 @@
 //! Container facts: refined inside arms by `c.len > 0` / `!= 0` / `>= 1` /
 //!                  `0 < c.len` (+ `== 0` else duals); dropped when `c` is
 //!                  mutated (append/insert/resize/clear/pop/remove/… or
-//!                  reassigned).  Never added by straight-line code (growth is
-//!                  not tracked) — only guards establish non-emptiness.
+//!                  reassigned, itself or through a parent: `self.* = …`).
+//!                  Never added by straight-line code (growth is not tracked
+//!                  here) — only guards establish non-emptiness.
+//! Container const: `const N = <positive int literal>;` declared in a container
+//!                  around the use makes `N` nonzero.  Zig forbids shadowing,
+//!                  so the bare name `N` there can only mean that declaration.
 
 const std = @import("std");
 const Ast = std.zig.Ast;
@@ -428,7 +432,75 @@ pub fn provesNonzero(
     use_token: Ast.TokenIndex,
     cache: ?*file_cache_mod.FileCache,
 ) bool {
+    if (enclosingConstIsPositive(gpa, tree, target, use_token, cache)) return true;
     return run(gpa, tree, body_node, .nonzero_scalar, target, use_token, 0, cache);
+}
+
+/// The token spans of the containers that bind each name to a positive integer
+/// literal with `const`.  Built once per file.
+pub const PositiveConsts = struct {
+    const Span = struct { first: Ast.TokenIndex, last: Ast.TokenIndex };
+
+    spans: std.StringHashMapUnmanaged(std.ArrayListUnmanaged(Span)) = .empty,
+
+    pub fn deinit(self: *PositiveConsts, gpa: std.mem.Allocator) void {
+        var it = self.spans.valueIterator();
+        while (it.next()) |list| list.deinit(gpa);
+        self.spans.deinit(gpa);
+    }
+
+    fn build(gpa: std.mem.Allocator, tree: *const Ast) !PositiveConsts {
+        var out: PositiveConsts = .{};
+        errdefer out.deinit(gpa);
+        const whole: Span = .{ .first = 0, .last = @intCast(tree.tokens.len - 1) };
+        try out.addMembers(gpa, tree, tree.rootDecls(), whole);
+        var i: u32 = 1;
+        while (i < tree.nodes.len) : (i += 1) {
+            const node: Ast.Node.Index = @enumFromInt(i);
+            var buf: [2]Ast.Node.Index = undefined;
+            const container = tree.fullContainerDecl(&buf, node) orelse continue;
+            const span: Span = .{ .first = tree.firstToken(node), .last = tree.lastToken(node) };
+            try out.addMembers(gpa, tree, container.ast.members, span);
+        }
+        return out;
+    }
+
+    fn addMembers(self: *PositiveConsts, gpa: std.mem.Allocator, tree: *const Ast, members: []const Ast.Node.Index, span: Span) !void {
+        for (members) |member| {
+            const decl = tree.fullVarDecl(member) orelse continue;
+            if (tree.tokenTag(decl.ast.mut_token) != .keyword_const) continue;
+            const init_node = decl.ast.init_node.unwrap() orelse continue;
+            if (!isPositiveIntLiteral(tree, init_node)) continue;
+            const entry = try self.spans.getOrPutValue(gpa, tree.tokenSlice(decl.ast.mut_token + 1), .empty);
+            try entry.value_ptr.append(gpa, span);
+        }
+    }
+
+    fn encloses(self: *const PositiveConsts, name: []const u8, use_token: Ast.TokenIndex) bool {
+        const list = self.spans.get(name) orelse return false;
+        for (list.items) |span| {
+            if (use_token >= span.first and use_token <= span.last) return true;
+        }
+        return false;
+    }
+};
+
+/// Is `name` a `const` bound to a positive integer literal by a container that
+/// encloses `use_token`?  Without a `cache`, the file is indexed for this query.
+fn enclosingConstIsPositive(
+    gpa: std.mem.Allocator,
+    tree: *const Ast,
+    name: []const u8,
+    use_token: Ast.TokenIndex,
+    cache: ?*file_cache_mod.FileCache,
+) bool {
+    if (cache) |c| {
+        if (c.positive_consts == null) c.positive_consts = PositiveConsts.build(c.gpa, tree) catch return false;
+        return c.positive_consts.?.encloses(name, use_token);
+    }
+    var consts = PositiveConsts.build(gpa, tree) catch return false;
+    defer consts.deinit(gpa);
+    return consts.encloses(name, use_token);
 }
 
 /// Is container `target` (a source-spelling like "arr" or "self.items")
@@ -1673,6 +1745,7 @@ fn containerMutatedInTokens(
     last: Ast.TokenIndex,
     path: []const u8,
 ) bool {
+    if (replacedThroughParent(tree, tags, first, last, path)) return true;
     var t = first;
     while (t + 1 <= last) : (t += 1) {
         // Match the path as a contiguous source run beginning at token t.
@@ -1690,6 +1763,32 @@ fn containerMutatedInTokens(
                 }
             },
             else => if (isAssignOp(tags[after])) return true,
+        }
+    }
+    return false;
+}
+
+/// True iff [first,last] overwrites what holds `path`: `path.* =`, or
+/// `parent.* =` / `parent =` for a parent of it (`self` for `self.items`).
+fn replacedThroughParent(
+    tree: *const Ast,
+    tags: []const std.zig.Token.Tag,
+    first: Ast.TokenIndex,
+    last: Ast.TokenIndex,
+    path: []const u8,
+) bool {
+    var end: usize = 0;
+    while (end < path.len) {
+        end = std.mem.indexOfScalarPos(u8, path, end + 1, '.') orelse path.len;
+        var t = first;
+        while (t < last) : (t += 1) {
+            // `other.self = …` does not write `self`.
+            if (t > 0 and tags[t - 1] == .period) continue;
+            const after = matchPathTokens(tree, t, last, path[0..end]) orelse continue;
+            if (after > last) continue;
+            if (tags[after] == .period_asterisk) {
+                if (after < last and isAssignOp(tags[after + 1])) return true;
+            } else if (end < path.len and isAssignOp(tags[after])) return true;
         }
     }
     return false;

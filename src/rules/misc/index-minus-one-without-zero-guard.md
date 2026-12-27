@@ -53,6 +53,18 @@ a later subscript inside its target body.
 
 An empty-body `if (n == 0) {}` is not a guard.
 
+A `const N = 64;` (any positive integer literal) in a container around the
+subscript makes `N - 1` safe.
+
+`c.len += 1;` (any positive integer literal) counts for `c.len - 1` in the
+next statement of the same block, if that statement has no call, block, loop,
+`defer`, `errdefer` or `asm`:
+
+```zig
+q.items.len += 1;
+q.items[q.items.len - 1] = elem;
+```
+
 An element access in the previous statement of the same block counts for
 the same slice's `len - 1`, because it only completes when the slice is not
 empty:
