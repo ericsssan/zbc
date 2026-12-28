@@ -72,6 +72,10 @@ if (verbose) log(s.items[0]);
 _ = s.items[s.items.len - 1]; // fires
 ```
 
+`@TypeOf(c[0])` does not evaluate `c[0]`, and in `c = c[1 + c[0] ..];` the
+access comes before the write, so neither counts afterwards.  A capture is a
+new binding: nothing known about an earlier `s` holds for a later `|s|`.
+
 It does not count from an `if` arm, a `switch` prong, a loop body, a `defer`,
 or the right side of `and`, `or`, `orelse` or `catch` once that part is over.
 It does not look at the type of `c`, so it also silences sentinel-terminated
@@ -85,13 +89,28 @@ _ = s.pop();
 _ = s.items[s.items.len - 1]; // fires
 ```
 
-A shrink is a removing, clearing, resizing or ownership-taking method
-(`pop`, `swapRemove`, `orderedRemove`, `clearRetainingCapacity`, `resize`,
-`toOwnedSlice`, …) on `c` or on what holds it, a write to `c`, to `c.len` or
-through a parent (`self.* = .{};`), or `&c` or `&s` passed to a call, also
-inside a literal (`drain(.{ &s })`).  Removing one element keeps a guard of
-two or more (`if (s.items.len < 2) return;`), and a new guard after the shrink
-counts.
+A guard lasts only while every later use of the path is one the rule knows
+leaves its length (or, for an index, its value) alone.  Anything else drops
+it, including:
+
+- a removing, clearing, resizing or ownership-taking method (`pop`,
+  `swapRemove`, `resize`, `toOwnedSlice`, …), and any method the rule does not
+  know, on `c` or on what holds it;
+- a write to `c`, to `c.len` or through a parent (`self.* = .{};`), also in a
+  destructure;
+- taking its address (`const p = &c.items;`, `drain(.{ &s })`);
+- copying or passing on what holds it (`const q = s;`, `drain(s)`,
+  `@field(s, "items") = …`), since the other name may write it.
+
+Uses that keep it: reading an element, a slice or a field, comparing it,
+iterating it, a growing method, a short list of reading methods (`getLast`,
+`getLastOrNull`, `count`, `contains`, `isEmpty`, `empty`, `constSlice`,
+`sort`, `reverse`), and passing on a slice or array by value: a bare name
+declared as one, or a `const`, parameter or capture that is not a pointer.
+An integer passed on by value keeps its guard too, and `+=` keeps or raises it.
+
+Removing one element keeps a guard of two or more
+(`if (s.items.len < 2) return;`), and a new guard after the shrink counts.
 
 A shrink on a path that leaves the function does not count after that path:
 
@@ -126,8 +145,8 @@ recognised by its declaration in this file: an `[N]T` type, an array literal,
 or a labelled block that breaks with one of those.  For a field (`s.buf`) the
 declaration of `s` in scope must write a type that names a struct in this file.
 
-Not tracked: a call that receives a pointer without `&` (`drain(s)`), and a
-method with another name (`s.drain()`).
+Not tracked: a pointer taken before the guard and written after it
+(`const p = &s; if (s.items.len == 0) return; p.clearAndFree();`).
 
 Reported although safe:
 

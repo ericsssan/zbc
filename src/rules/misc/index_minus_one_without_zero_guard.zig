@@ -68,9 +68,11 @@
 //!      statement can write `c` first (`collectAfterElementAccess`).
 //!      Covers the last-element read in a swap-remove.
 //!
-//!   Checks 2-5 do not follow a shrink.  When `c` in `c[c.len - 1]` may have
-//!   shrunk before the subscript (`value_range.Shrinks`), only the oracle and
-//!   the previous-statement checks (6, 7) can suppress.
+//!   Checks 2-5 do not follow writes, so `value_range.Shrinks` (the oracle's
+//!   own check) gates them.  An index or field counts a guard only past the
+//!   last place it may have been lowered.  When `c` in `c[c.len - 1]` may have
+//!   shrunk before the subscript, only the oracle and the previous-statement
+//!   checks (6, 7) can suppress.
 //!
 //!   7. Length growth: the previous statement is `c.len += N`, N a positive
 //!      integer literal (`+=` cannot wrap), and this one has no call, block,
@@ -543,11 +545,14 @@ fn checkBody(
             if (ident_nodes.get(t + 1)) |opnode| {
                 if (cache.comptimeIntValueOf(opnode) != null) continue;
             }
-            if (isInGuardedRange(guarded.items, t, &.{idx_name})) continue;
-            if (hasAssertGuard(tags, tree, first, t, &.{idx_name})) continue;
-            if (hasEarlyReturnGuard(tags, tree, cache, first, last, t, &.{idx_name})) continue;
-            if (hasIncrementGuard(tags, tree, t, &.{idx_name})) continue;
-            if (hasInitToOneGuard(tags, tree, first, t, &.{idx_name})) continue;
+            // A text guard counts only past the last place the index may
+            // have been lowered.
+            const since = try shrinks.lastBefore(idx_name, t, .scalar) orelse 0;
+            if (isInGuardedRange(guarded.items, t, &.{idx_name}, since)) continue;
+            if (hasAssertGuard(tags, tree, first, t, &.{idx_name}, since)) continue;
+            if (hasEarlyReturnGuard(tags, tree, cache, first, last, t, &.{idx_name}, since)) continue;
+            if (hasIncrementGuard(tags, tree, t, &.{idx_name}, since)) continue;
+            if (hasInitToOneGuard(tags, tree, first, t, &.{idx_name}, since)) continue;
             // Sound value-range oracle: provably-nonzero index ⇒ `i - 1` cannot
             // underflow.  Catches dominating guards the token heuristics above
             // miss (cross-statement `if (i > 0) {...}`, early-return on zero,
@@ -580,27 +585,29 @@ fn checkBody(
             if (adjacent_proven.contains(t)) continue;
             // `constants.X` is a comptime namespace in Zig; subscripts are safe.
             if (std.mem.eql(u8, outer_name, "constants")) continue;
+            const starts = tree.tokens.items(.start);
+            const field_path = tree.source[starts[t + 1] .. starts[t + 3] + idx_name.len];
+            // As above.  A container that may have shrunk is left to the oracle.
+            var since: Ast.TokenIndex = 0;
             if (std.mem.eql(u8, idx_name, "len")) {
-                if (try shrinks.lastBefore(outer_name, t) != null) {
+                if (try shrinks.lastBefore(outer_name, t, .container) != null) {
                     if (value_range.provesNonemptyCountingAccess(gpa, tree, body, outer_name, t, cache)) continue;
                     try report(gpa, problems, tree, t, idx_name);
                     continue;
                 }
-            }
-            if (isInGuardedRange(guarded.items, t, &.{ outer_name, idx_name })) continue;
-            if (hasAssertGuard(tags, tree, first, t, &.{ outer_name, idx_name })) continue;
-            if (hasEarlyReturnGuard(tags, tree, cache, first, last, t, &.{ outer_name, idx_name })) continue;
-            if (hasIncrementGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
-            if (hasInitToOneGuard(tags, tree, first, t, &.{ outer_name, idx_name })) continue;
-            if (hasPriorArithmeticGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
+            } else since = try shrinks.lastBefore(field_path, t, .scalar) orelse 0;
+            if (isInGuardedRange(guarded.items, t, &.{ outer_name, idx_name }, since)) continue;
+            if (hasAssertGuard(tags, tree, first, t, &.{ outer_name, idx_name }, since)) continue;
+            if (hasEarlyReturnGuard(tags, tree, cache, first, last, t, &.{ outer_name, idx_name }, since)) continue;
+            if (hasIncrementGuard(tags, tree, t, &.{ outer_name, idx_name }, since)) continue;
+            if (hasInitToOneGuard(tags, tree, first, t, &.{ outer_name, idx_name }, since)) continue;
+            if (hasPriorArithmeticGuard(tags, tree, t, &.{ outer_name, idx_name }, since)) continue;
             // Value-range oracle: when the index is `outer.len`, a dominating
             // proof that `outer` is non-empty makes `outer.len - 1` safe.
             // Any other field is a scalar, asked about by its path.
             if (std.mem.eql(u8, idx_name, "len")) {
                 if (value_range.provesNonemptyCountingAccess(gpa, tree, body, outer_name, t, cache)) continue;
             } else {
-                const starts = tree.tokens.items(.start);
-                const field_path = tree.source[starts[t + 1] .. starts[t + 3] + idx_name.len];
                 if (value_range.provesNonzero(gpa, tree, body, field_path, t, cache)) continue;
             }
             try report(gpa, problems, tree, t, idx_name);
@@ -637,14 +644,14 @@ fn checkBody(
             // oracle's source-substring keys).
             const starts = tree.tokens.items(.start);
             const path = tree.source[starts[t + 1] .. starts[t + 3] + tree.tokenSlice(t + 3).len];
-            if (try shrinks.lastBefore(path, t) != null) {
+            if (try shrinks.lastBefore(path, t, .container) != null) {
                 if (value_range.provesNonemptyCountingAccess(gpa, tree, body, path, t, cache)) continue;
                 try reportC(gpa, problems, tree, t, recv_name, field_name);
                 continue;
             }
-            if (isInGuardedRange(guarded.items, t, &.{ recv_name, field_name, "len" })) continue;
-            if (hasAssertGuard(tags, tree, first, t, &.{ recv_name, field_name, "len" })) continue;
-            if (hasEarlyReturnGuard(tags, tree, cache, first, last, t, &.{ recv_name, field_name, "len" })) continue;
+            if (isInGuardedRange(guarded.items, t, &.{ recv_name, field_name, "len" }, 0)) continue;
+            if (hasAssertGuard(tags, tree, first, t, &.{ recv_name, field_name, "len" }, 0)) continue;
+            if (hasEarlyReturnGuard(tags, tree, cache, first, last, t, &.{ recv_name, field_name, "len" }, 0)) continue;
             // Value-range oracle: index is `recv.field.len`; a dominating proof
             // that container `recv.field` is non-empty makes `…len - 1` safe.
             if (value_range.provesNonemptyCountingAccess(gpa, tree, body, path, t, cache)) continue;
@@ -732,7 +739,12 @@ const GuardedRange = struct {
     pair: bool,
     first: Ast.TokenIndex,
     last: Ast.TokenIndex,
+    /// The token of the check the range rests on: a write after it undoes it.
+    guard: Ast.TokenIndex,
 };
+
+/// A guard that holds throughout, whatever is written.
+const unwritable = std.math.maxInt(Ast.TokenIndex);
 
 /// Walk all AST nodes in [body_first, body_last].
 ///
@@ -814,6 +826,7 @@ fn collectGuardedRanges(
                     .pair = false,
                     .first = tree.firstToken(fd.ast.then_expr),
                     .last = tree.lastToken(fd.ast.then_expr),
+                    .guard = input_first,
                 });
             }
             continue;
@@ -847,6 +860,7 @@ fn collectGuardedRanges(
                             .pair = true,
                             .first = body_first_w,
                             .last = body_last_w,
+                            .guard = ct2,
                         });
                         ct2 += 4;
                         continue;
@@ -863,6 +877,7 @@ fn collectGuardedRanges(
                             .pair = false,
                             .first = body_first_w,
                             .last = body_last_w,
+                            .guard = ct2,
                         });
                         ct2 += 2;
                         continue;
@@ -898,6 +913,7 @@ fn collectGuardedRanges(
                     .pair = false,
                     .first = tree.firstToken(ifd.ast.then_expr),
                     .last = tree.lastToken(ifd.ast.then_expr),
+                    .guard = ct2,
                 });
                 break;
             }
@@ -927,6 +943,7 @@ fn collectGuardedRanges(
                         .pair = true,
                         .first = tree.firstToken(ifd.ast.then_expr),
                         .last = tree.lastToken(ifd.ast.then_expr),
+                        .guard = ct,
                     });
                 } else if (cmp == .equal_equal and std.mem.eql(u8, val, "0") and
                     isJunctAtom(ttags, cf, cl + 1, ct, .keyword_and))
@@ -938,6 +955,7 @@ fn collectGuardedRanges(
                             .pair = true,
                             .first = tree.firstToken(else_node),
                             .last = tree.lastToken(else_node),
+                            .guard = ct,
                         });
                     }
                 }
@@ -958,6 +976,7 @@ fn collectGuardedRanges(
                         .pair = false,
                         .first = tree.firstToken(ifd.ast.then_expr),
                         .last = tree.lastToken(ifd.ast.then_expr),
+                        .guard = ct,
                     });
                 } else if (cmp == .equal_equal and std.mem.eql(u8, val, "0") and
                     isJunctAtom(ttags, cf, cl + 1, ct, .keyword_and))
@@ -969,6 +988,7 @@ fn collectGuardedRanges(
                             .pair = false,
                             .first = tree.firstToken(else_node),
                             .last = tree.lastToken(else_node),
+                            .guard = ct,
                         });
                     }
                 }
@@ -991,6 +1011,7 @@ fn collectGuardedRanges(
                         .pair = false,
                         .first = tree.firstToken(ifd.ast.then_expr),
                         .last = tree.lastToken(ifd.ast.then_expr),
+                        .guard = ct,
                     });
                 }
                 ct += 4;
@@ -1027,6 +1048,7 @@ fn collectGuardedRanges(
                             .pair = false,
                             .first = after_if,
                             .last = block_end,
+                            .guard = ct2,
                         });
                     }
                     ct2 += 4;
@@ -1076,6 +1098,7 @@ fn collectGuardedRanges(
                         .pair = true,
                         .first = body_first,
                         .last = body_last,
+                        .guard = inp_first,
                     });
                     break;
                 }
@@ -1117,6 +1140,7 @@ fn collectGuardedRanges(
                         // write to it may change it: stop there.
                         .first = st3,
                         .last = dottedAssertReach(tree, st3 + 8, body_last, outer3, inner3),
+                        .guard = st3,
                     });
                 }
             }
@@ -1147,6 +1171,7 @@ fn collectGuardedRanges(
                     .pair = true,
                     .first = ci,
                     .last = body_last,
+                    .guard = ci,
                 });
             }
         }
@@ -1217,6 +1242,7 @@ fn collectGuardedRanges(
                 .pair = false,
                 .first = ci,
                 .last = body_last,
+                .guard = ci,
             });
         }
     }
@@ -1235,6 +1261,7 @@ fn collectGuardedRanges(
                 .pair = false,
                 .first = body_first,
                 .last = body_last,
+                .guard = unwritable,
             });
         }
     }
@@ -1319,9 +1346,10 @@ fn isInGuardedRange(
     ranges: []const GuardedRange,
     t: Ast.TokenIndex,
     check_names: []const []const u8,
+    since: Ast.TokenIndex,
 ) bool {
     for (ranges) |r| {
-        if (t < r.first or t > r.last) continue;
+        if (t < r.first or t > r.last or r.guard <= since) continue;
         if (r.pair) {
             // AND semantics: every name in the guard must appear in check_names.
             var all_found = true;
@@ -1358,10 +1386,11 @@ fn hasAssertGuard(
     body_first: Ast.TokenIndex,
     t: Ast.TokenIndex,
     guard_names: []const []const u8,
+    since: Ast.TokenIndex,
 ) bool {
     if (t < 6) return false;
     const window: u32 = 50;
-    const start: Ast.TokenIndex = if (t >= window) t - window else 0;
+    const start: Ast.TokenIndex = @max(if (t >= window) t - window else 0, since);
     var k: Ast.TokenIndex = t;
     while (k > start) {
         k -= 1;
@@ -1712,8 +1741,10 @@ fn hasEarlyReturnGuard(
     body_last: Ast.TokenIndex,
     t: Ast.TokenIndex,
     guard_names: []const []const u8,
+    since: Ast.TokenIndex,
 ) bool {
     const k = earlyReturnGuardAt(tags, tree, t, guard_names) orelse return false;
+    if (k <= since) return false;
     // The subscript inside the exit arm itself (`if (n != 0 or n == 0) return buf[n - 1];`)
     // runs where the guard holds, not after it.
     if (guardExitArm(tags, k, t).last >= t) return false;
@@ -1991,10 +2022,11 @@ fn hasPriorArithmeticGuard(
     tree: *const Ast,
     t: Ast.TokenIndex,
     guard_names: []const []const u8,
+    since: Ast.TokenIndex,
 ) bool {
     if (t < 5) return false;
     const window: u32 = 80;
-    const start: Ast.TokenIndex = if (t >= window) t - window else 0;
+    const start: Ast.TokenIndex = @max(if (t >= window) t - window else 0, since);
     var k: Ast.TokenIndex = t;
     while (k > start) {
         k -= 1;
@@ -2108,10 +2140,11 @@ fn hasIncrementGuard(
     tree: *const Ast,
     t: Ast.TokenIndex,
     guard_names: []const []const u8,
+    since: Ast.TokenIndex,
 ) bool {
     if (t < 3) return false;
     const window: u32 = 35;
-    const start: Ast.TokenIndex = if (t >= window) t - window else 0;
+    const start: Ast.TokenIndex = @max(if (t >= window) t - window else 0, since);
     var k: Ast.TokenIndex = t;
     while (k > start) {
         k -= 1;
@@ -2137,12 +2170,13 @@ fn hasInitToOneGuard(
     body_first: Ast.TokenIndex,
     t: Ast.TokenIndex,
     guard_names: []const []const u8,
+    since: Ast.TokenIndex,
 ) bool {
     if (t < 5) return false;
     const window: u32 = 50;
     // Function-local declarations only: a file-scope `var g = 1;` can be
     // reset by any other function.
-    const start: Ast.TokenIndex = @max(if (t >= window) t - window else 0, body_first);
+    const start: Ast.TokenIndex = @max(@max(if (t >= window) t - window else 0, body_first), since);
     var k: Ast.TokenIndex = t;
     while (k > start) {
         k -= 1;
@@ -4729,10 +4763,12 @@ test "index-minus-one-without-zero-guard: guards that survive a shrink stay sile
     try expectLast(false, guard ++ "defer _ = s.pop();\n" ++ last);
     // The shrinking path leaves the function.
     try expectLast(false, guard ++ "if (k == 0) {\n_ = s.pop();\nreturn 0;\n}\n" ++ last);
-    // Another container, growth, and calls that do not shrink.
+    // Another container, growth, and reads.
     try expectLast(false, guard ++ "_ = other.pop();\n_ = s.other.pop();\n" ++ last);
     try expectLast(false, guard ++ "try s.append(gpa, k);\n" ++ last);
-    try expectLast(false, guard ++ "s.sort();\nlog(s, &k);\n" ++ last);
+    try expectLast(false, guard ++ "s.sort();\nlog(s.items.len, &k);\n" ++ last);
+    // `s` is a pointer: whoever is handed it can shrink the list.
+    try expectLast(true, guard ++ "log(s, &k);\n" ++ last);
 }
 
 test "index-minus-one-without-zero-guard: a bare slice that is re-sliced or shortened fires" {
@@ -4906,7 +4942,8 @@ test "index-minus-one-without-zero-guard: a pointer inside a literal argument" {
     try expectLast(true, guard ++ "drain(k, .{ k, &s });\n" ++ last);
     try expectLast(true, guard ++ "drain(.{ .list = &s });\n" ++ last);
     try expectLast(true, guard ++ "drain(.{ .a = .{ .list = &s } });\n" ++ last);
-    try expectLast(false, guard ++ "const all = [_]*List{&s};\n_ = all;\n" ++ last);
+    // Kept somewhere it can be written through later.
+    try expectLast(true, guard ++ "const all = [_]*List{&s};\n_ = all;\n" ++ last);
 }
 
 test "index-minus-one-without-zero-guard: many shrinks and defers" {
@@ -5245,5 +5282,324 @@ test "index-minus-one-without-zero-guard: an element's address does not undo an 
         \\    drain(&s);
         \\    return s[s.len - 1];
         \\}
+    );
+}
+
+/// The function names in `src` that the rule reports in, in order.
+fn expectReportsIn(want: []const []const u8, src: [:0]const u8) !void {
+    const gpa = std.testing.allocator;
+    var problems = try testing.runRule(gpa, check, src);
+    defer testing.freeProblems(gpa, &problems);
+    var got: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer got.deinit(gpa);
+    for (problems.items) |problem| {
+        var lines = std.mem.splitScalar(u8, src, '\n');
+        var name: []const u8 = "";
+        var line: u32 = 1;
+        while (lines.next()) |text| : (line += 1) {
+            if (std.mem.startsWith(u8, text, "fn ")) name = text[3..std.mem.indexOfScalar(u8, text, '(').?];
+            if (line == problem.start.line) break;
+        }
+        try got.append(gpa, name);
+    }
+    std.mem.sort([]const u8, got.items, {}, struct {
+        fn lt(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.lt);
+    const sorted = try gpa.dupe([]const u8, want);
+    defer gpa.free(sorted);
+    std.mem.sort([]const u8, sorted, {}, struct {
+        fn lt(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.lt);
+    try std.testing.expectEqualDeep(sorted, @as([]const []const u8, got.items));
+}
+
+test "index-minus-one-without-zero-guard: a field written through another route" {
+    try expectReportsIn(&.{ "alias_ptr", "copy_ptr", "destructure", "at_field", "if_alias", "and_alias", "if_body" },
+        \\fn guard_only(c: *C, b: []const u8) u8 {
+        \\    if (c.n < 1) return 0;
+        \\    return b[c.n - 1];
+        \\}
+        \\fn alias_ptr(c: *C, b: []const u8) u8 {
+        \\    if (c.n < 1) return 0;
+        \\    const p = &c.n;
+        \\    p.* = 0;
+        \\    return b[c.n - 1];
+        \\}
+        \\fn copy_ptr(c: *C, b: []const u8) u8 {
+        \\    if (c.n == 0) return 0;
+        \\    const q = c;
+        \\    q.n = 0;
+        \\    return b[c.n - 1];
+        \\}
+        \\fn destructure(c: *C, b: []const u8) u8 {
+        \\    var x: u8 = 0;
+        \\    std.debug.assert(c.n > 0);
+        \\    c.n, x = .{ 0, 1 };
+        \\    return b[c.n - 1] + x;
+        \\}
+        \\fn at_field(c: *C, b: []const u8) u8 {
+        \\    if (c.n == 0) return 0;
+        \\    @field(c, "n") = 0;
+        \\    return b[c.n - 1];
+        \\}
+        \\fn if_alias(c: *C, b: []const u8) u8 {
+        \\    if (c.n > 0) {
+        \\        const p = &c.n;
+        \\        p.* = 0;
+        \\        return b[c.n - 1];
+        \\    }
+        \\    return 0;
+        \\}
+        \\fn and_alias(c: *C, b: []const u8) bool {
+        \\    return c.n > 0 and blk: {
+        \\        const p = &c.n;
+        \\        p.* = 0;
+        \\        break :blk b[c.n - 1] == 0;
+        \\    };
+        \\}
+        \\fn if_body(c: *C, b: []const u8) u8 {
+        \\    if (c.n != 0) {
+        \\        c.n = 0;
+        \\        return b[c.n - 1];
+        \\    }
+        \\    return 0;
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: a container written through another route" {
+    try expectReportsIn(&.{ "alias_ptr", "copy", "destructure", "at_field", "handed_on", "other_method", "zero_alias" },
+        \\fn guard_only(c: *List) u8 {
+        \\    if (c.items.len < 1) return 0;
+        \\    return c.items[c.items.len - 1];
+        \\}
+        \\fn alias_ptr(c: *List) u8 {
+        \\    if (c.items.len == 0) return 0;
+        \\    const p = &c.items;
+        \\    p.len = 0;
+        \\    return c.items[c.items.len - 1];
+        \\}
+        \\fn copy(c: *List) u8 {
+        \\    if (c.items.len == 0) return 0;
+        \\    const q = c;
+        \\    _ = q.pop();
+        \\    return c.items[c.items.len - 1];
+        \\}
+        \\fn destructure(c: *List) u8 {
+        \\    var x: u8 = 0;
+        \\    if (c.items.len == 0) return 0;
+        \\    c.items, x = .{ &.{}, 1 };
+        \\    return c.items[c.items.len - 1] + x;
+        \\}
+        \\fn at_field(c: *List) u8 {
+        \\    if (c.items.len == 0) return 0;
+        \\    @field(c, "items") = &.{};
+        \\    return c.items[c.items.len - 1];
+        \\}
+        \\fn handed_on(c: *List) u8 {
+        \\    if (c.items.len == 0) return 0;
+        \\    drain(c);
+        \\    return c.items[c.items.len - 1];
+        \\}
+        \\fn other_method(c: *List) u8 {
+        \\    if (c.items.len == 0) return 0;
+        \\    c.drainAll();
+        \\    return c.items[c.items.len - 1];
+        \\}
+        \\fn zero_alias(c: *List) u8 {
+        \\    _ = c.items[0];
+        \\    const q = c;
+        \\    _ = q.pop();
+        \\    return c.items[c.items.len - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: a slice passed on keeps its length" {
+    try expectReportsIn(&.{ "by_address", "pointer_to_slice", "unknown_var" },
+        \\fn parameter(s: []const u8) u8 {
+        \\    if (s.len == 0) return 0;
+        \\    use(s);
+        \\    const t = s;
+        \\    _ = t;
+        \\    return s[s.len - 1];
+        \\}
+        \\fn constant(in: []const u8) u8 {
+        \\    const s = in[1..];
+        \\    _ = s[0];
+        \\    use(s);
+        \\    return s[s.len - 1];
+        \\}
+        \\fn destructured(in: []const u8) u8 {
+        \\    const s, const t = .{ in, 1 };
+        \\    if (s.len == 0) return t;
+        \\    use(s);
+        \\    return s[s.len - 1];
+        \\}
+        \\fn typed_var(in: []const u8) u8 {
+        \\    var s: []const u8 = in;
+        \\    if (s.len == 0) return 0;
+        \\    use(s);
+        \\    return s[s.len - 1];
+        \\}
+        \\fn by_address(in: []const u8) u8 {
+        \\    var s: []const u8 = in;
+        \\    if (s.len == 0) return 0;
+        \\    cut(&s);
+        \\    return s[s.len - 1];
+        \\}
+        \\fn pointer_to_slice(self: *S) u8 {
+        \\    const s = &self.list;
+        \\    if (s.len == 0) return 0;
+        \\    cut(s);
+        \\    return s[s.len - 1];
+        \\}
+        \\fn unknown_var(in: *List) u8 {
+        \\    var s = in;
+        \\    if (s.len == 0) return 0;
+        \\    cut(s);
+        \\    return s[s.len - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: what only looks like an access or a proof" {
+    try expectReportsIn(&.{ "typeof_access", "self_shrink", "capture_if", "capture_while", "field_write" },
+        \\fn typeof_access(s: []const u8) u8 {
+        \\    const T = @TypeOf(s[0]);
+        \\    const r: T = s[s.len - 1];
+        \\    return r;
+        \\}
+        \\fn self_shrink(in: []const u8) u8 {
+        \\    var buf = in;
+        \\    buf = buf[1 + buf[0] ..];
+        \\    return buf[buf.len - 1];
+        \\}
+        \\fn capture_if(a: ?[]const u8, b: ?[]const u8) u8 {
+        \\    var r: u8 = 0;
+        \\    if (a) |s| {
+        \\        r += s[0];
+        \\    } else return 0;
+        \\    if (b) |s| r += s[s.len - 1];
+        \\    return r;
+        \\}
+        \\fn capture_while(it: *It) u8 {
+        \\    var r: u8 = 0;
+        \\    if (it.next()) |s| r += s[0] else return 0;
+        \\    while (it.next()) |s| r += s[s.len - 1];
+        \\    return r;
+        \\}
+        \\fn field_write(c: *C) u8 {
+        \\    _ = c.items[0];
+        \\    c.items = c.items[c.items[0]..];
+        \\    return c.items[c.items.len - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: guards reach loop parts and labeled blocks" {
+    try expectReportsIn(&.{ "cont_after_pop", "cont_after_continue", "break_past_access", "break_unguarded", "break_call" },
+        \\fn for_input(s: []const u8, n: usize) void {
+        \\    if (n == 0) return;
+        \\    for (s[0..n], s[n - 1 ..]) |a, _| use(a);
+        \\}
+        \\fn for_input_and(s: []const u8) void {
+        \\    for ([_]bool{s.len > 0 and s[s.len - 1] == 0}) |a| use(a);
+        \\}
+        \\fn while_cont(s: []const u8) void {
+        \\    var i: usize = 0;
+        \\    if (s.len == 0) return;
+        \\    while (i < 3) : (i += s[s.len - 1]) use(0);
+        \\}
+        \\fn while_cont_and(s: []const u8) void {
+        \\    var i: usize = 0;
+        \\    while (i < 3) : (i += @intFromBool(s.len > 0 and s[s.len - 1] == 0)) use(0);
+        \\}
+        \\fn cont_after_pop(s: *List) void {
+        \\    var i: usize = 0;
+        \\    while (s.items.len > 0) : (i += s.items[s.items.len - 1]) _ = s.pop();
+        \\}
+        \\fn cont_after_continue(s: *List, k: bool) void {
+        \\    var i: usize = 0;
+        \\    while (s.items.len > 0) : (i += s.items[s.items.len - 1]) {
+        \\        if (k) {
+        \\            _ = s.pop();
+        \\            continue;
+        \\        }
+        \\    }
+        \\}
+        \\fn for_else(s: []const u8, q: []const u8) u8 {
+        \\    for (q) |c| use(c) else if (s.len > 0 and s[s.len - 1] == 0) return 1;
+        \\    return 0;
+        \\}
+        \\fn while_else(s: []const u8, n: usize) u8 {
+        \\    var i: usize = 0;
+        \\    if (s.len == 0) return 0;
+        \\    while (i < n) : (i += 1) {} else return s[s.len - 1];
+        \\    return 0;
+        \\}
+        \\fn labeled_block(s: []const u8) u8 {
+        \\    const x = blk: {
+        \\        break :blk s[0];
+        \\    };
+        \\    return x + s[s.len - 1];
+        \\}
+        \\fn both_breaks(s: []const u8, k: bool) u8 {
+        \\    const x = blk: {
+        \\        if (k) break :blk s[0];
+        \\        break :blk s[0] + 1;
+        \\    };
+        \\    return x + s[s.len - 1];
+        \\}
+        \\fn break_call(b: []const u8) u8 {
+        \\    if (global_n == 0) return 0;
+        \\    const x = blk: {
+        \\        break :blk reset();
+        \\    };
+        \\    return x + b[global_n - 1];
+        \\}
+        \\fn break_past_access(s: []const u8, k: bool) u8 {
+        \\    const x = blk: {
+        \\        if (k) break :blk 1;
+        \\        break :blk s[0];
+        \\    };
+        \\    return x + s[s.len - 1];
+        \\}
+        \\fn break_unguarded(s: []const u8, q: []const u8) u8 {
+        \\    const x = blk: {
+        \\        for (q) |c| if (c == 0) break :blk c;
+        \\        break :blk s[0];
+        \\    };
+        \\    return x + s[s.len - 1];
+        \\}
+        \\
+    );
+}
+
+test "index-minus-one-without-zero-guard: += keeps and gives a nonzero field" {
+    try expectReportsIn(&.{"lowered"},
+        \\fn grown(g: *G) u8 {
+        \\    g.p += 1;
+        \\    return g.v[g.p - 1];
+        \\}
+        \\fn kept(g: *G) u8 {
+        \\    if (g.p == 0) return 0;
+        \\    g.p += 2;
+        \\    return g.v[g.p - 1];
+        \\}
+        \\fn lowered(g: *G) u8 {
+        \\    if (g.p == 0) return 0;
+        \\    g.p -= 1;
+        \\    return g.v[g.p - 1];
+        \\}
+        \\
     );
 }
