@@ -492,3 +492,28 @@ test "return-borrowed-payload: clone via .clone(alloc) also recognized" {
     defer freeProblems(gpa, &problems);
     try std.testing.expectEqual(@as(usize, 1), problems.items.len);
 }
+
+test "cross-file detector: borrowed return distinguishes slice and pointer payloads" {
+    const src =
+        \\const std = @import("std");
+        \\const types = @import("types.zig");
+        \\pub fn select(label: types.Label, allocator: std.mem.Allocator) ![]const u8 {
+        \\    return switch (label) {
+        \\        .cached => |value| value,
+        \\        .copy => |value| try allocator.dupe(u8, value),
+        \\    };
+        \\}
+    ;
+    try testing.expectAcrossImport(check, src,
+        \\pub const Label = union(enum) {
+        \\    cached: []const u8,
+        \\    copy: []const u8,
+        \\};
+    , 5);
+    try testing.expectAcrossImport(check, src,
+        \\pub const Label = union(enum) {
+        \\    cached: *const [4]u8,
+        \\    copy: []const u8,
+        \\};
+    , null);
+}
