@@ -426,6 +426,247 @@
       "expect_not": [
         {"rule": "borrowed-slice-into-out-param", "line": 1019, "note": "after the fix: the string is duped"}
       ]
+    },
+    {
+      "repo": "ghostty-org/ghostty",
+      "rev": "b347585e27eab3aab33dba0fa4d2afb7bfb74fca",
+      "path": "src/termio/Exec.zig",
+      "sha256": "057d65cf72ffa4f4861497e17c6e853d240beea693798a43880c88d594dd74b6",
+      "license": "MIT",
+      "ref": "https://github.com/ghostty-org/ghostty/pull/8358",
+      "expect": [
+        {"rule": "return-borrowed-payload", "line": 1516, "note": "returns argv borrowed from the config"}
+      ]
+    },
+    {
+      "repo": "ghostty-org/ghostty",
+      "rev": "062d596c0ad34918191a6c35038b0e266fcb03a0",
+      "path": "src/termio/Exec.zig",
+      "sha256": "13999a78cec5df06e94423afb73327473e66476dc70cf8ed9c3a92201c43b6f8",
+      "license": "MIT",
+      "ref": "https://github.com/ghostty-org/ghostty/pull/8358",
+      "expect_not": [
+        {"rule": "return-borrowed-payload", "line": 1517, "note": "after the fix: the command is cloned"}
+      ]
+    },
+    {
+      "repo": "ghostty-org/ghostty",
+      "rev": "5b38e0bd71c62b66345313db9926c999df219f49",
+      "path": "src/font/SharedGrid.zig",
+      "sha256": "faba08c32a052f1d4a6eb78c32c28f8a3712b218211fe507e1aff5ce2a4bba5c",
+      "license": "MIT",
+      "ref": "https://github.com/ghostty-org/ghostty/pull/10401",
+      "expect": [
+        {"rule": "missing-errdefer-on-out-param", "line": 95, "note": "codepoints leaks if a later try fails"},
+        {"rule": "missing-errdefer-on-out-param", "line": 96, "note": "glyphs leaks if a later try fails"},
+        {"rule": "missing-errdefer-on-out-param", "line": 258, "note": "the new map entry stays if rendering fails"}
+      ]
+    },
+    {
+      "repo": "ghostty-org/ghostty",
+      "rev": "fbc1e326d620ae5c91af7e10aa085f38a7cf84a0",
+      "path": "src/font/SharedGrid.zig",
+      "sha256": "5cec2d8775f91a9236e1d8bcf4ac71913c83d57dd3d3e6d592335f4f22b5a492",
+      "license": "MIT",
+      "ref": "https://github.com/ghostty-org/ghostty/pull/10401",
+      "expect_not": [
+        {"rule": "missing-errdefer-on-out-param", "line": 105, "note": "after the fix: errdefer frees it"},
+        {"rule": "missing-errdefer-on-out-param", "line": 108, "note": "after the fix: errdefer frees it"},
+        {"rule": "missing-errdefer-on-out-param", "line": 278, "note": "after the fix: errdefer removes the entry"}
+      ]
+    },
+    {
+      "repo": "tigerbeetle/tigerbeetle",
+      "rev": "8c0adf5bbb0998738569b98a08cabd816596990d",
+      "path": "src/lsm/scan_tree.zig",
+      "sha256": "955a21901c95ff43c00c76fdec1769494b4c37e359a23e40ced57f13ab256d14",
+      "license": "Apache-2.0",
+      "ref": "https://github.com/tigerbeetle/tigerbeetle/pull/3317",
+      "expect": [
+        {"rule": "tagged-union-retag-with-old-payload-read", "line": 928, "note": "the new tag is built while reading the old payload"}
+      ]
+    },
+    {
+      "repo": "tigerbeetle/tigerbeetle",
+      "rev": "9b8d182e4c4e668e8a86d75781b8a5af2f36de52",
+      "path": "src/lsm/scan_tree.zig",
+      "sha256": "ce74a584191f20cce031cb71f920af9204a2df963c1a5f8f63bb5c31af531c1d",
+      "license": "Apache-2.0",
+      "ref": "https://github.com/tigerbeetle/tigerbeetle/pull/3317",
+      "expect_not": [
+        {"rule": "tagged-union-retag-with-old-payload-read", "line": 926, "note": "after the fix: the payload is read first"}
+      ]
+    },
+    {
+      "repo": "tigerbeetle/tigerbeetle",
+      "rev": "8d8a27dbcdc97698a19cd110c3fbbedbdc63280a",
+      "path": "src/lsm/segmented_array.zig",
+      "sha256": "708bbfd84dbdce59a252d71f679b81adcfa48e3408cb16ae07d1402c1a90dcb6",
+      "license": "Apache-2.0",
+      "ref": "https://github.com/tigerbeetle/tigerbeetle/pull/3436",
+      "expect": [
+        {"rule": "reset-skips-pooled-resource-release", "line": 160, "note": "reset drops pool nodes without releasing them"}
+      ]
+    },
+    {
+      "repo": "tigerbeetle/tigerbeetle",
+      "rev": "f6b117fd38999fce236e2d7fe066cf438843bfdf",
+      "path": "src/lsm/segmented_array.zig",
+      "sha256": "2d71c8d6dd907e3112de291f7a219a1d291fe341c94723046d9a68097b572691",
+      "license": "Apache-2.0",
+      "ref": "https://github.com/tigerbeetle/tigerbeetle/pull/3436",
+      "expect_not": [
+        {"rule": "reset-skips-pooled-resource-release", "line": 160, "note": "after the fix: nodes are released"}
+      ]
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "e6396025696abdce5ac9d6d683954df8dc7fdae6",
+      "path": "lib/std/array_list.zig",
+      "sha256": "af104fb514d48607f4c049634c118c1321a7c96d15717da1bc57b27b3de57c84",
+      "license": "MIT",
+      "ref": "https://github.com/ziglang/zig/pull/25832",
+      "expect": [
+        {"rule": "memset-undef-after-len-truncation", "line": 384, "note": "the memset runs on the slice after the length was cut"},
+        {"rule": "memset-undef-after-len-truncation", "line": 391, "note": "same in clearRetainingCapacity"}
+      ]
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "b2895f356fa6203d0f3f1476c4e8fb9cf5b6d860",
+      "path": "lib/std/array_list.zig",
+      "sha256": "47849a1423fd6446a777644200fdfacaa427461e58e849378d06edce174be1a4",
+      "license": "MIT",
+      "ref": "https://github.com/ziglang/zig/pull/25832",
+      "expect_not": [
+        {"rule": "memset-undef-after-len-truncation", "line": 383, "note": "after the fix: memset before the cut"},
+        {"rule": "memset-undef-after-len-truncation", "line": 390, "note": "after the fix: memset before the cut"}
+      ]
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "4e09e363cd00b1dd36467ef7958d750ea09f296d",
+      "path": "src/Sema.zig",
+      "sha256": "8f99b7b2b3aebc6f890b29a675c3d57e82c000d5c04428698e693ef3a5117ec8",
+      "license": "MIT",
+      "ref": "https://github.com/ziglang/zig/pull/22131",
+      "expect": [
+        {"rule": "missing-errdefer-between-tries", "line": 10250, "note": "msg leaks if a later try fails"}
+      ]
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "6188cb8e50882a55c90578114556c6d1b7073e9d",
+      "path": "src/Sema.zig",
+      "sha256": "1d6a16202f28020988c109caacc765bf90713b35a8c3063d7d6bba64582673ca",
+      "license": "MIT",
+      "ref": "https://github.com/ziglang/zig/pull/22131",
+      "expect_not": [
+        {"rule": "missing-errdefer-between-tries", "line": 10250, "note": "after the fix: errdefer destroys it"}
+      ]
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "4f5fa959aa80ce39828b8bf45098029ce818fda2",
+      "path": "lib/std/Io/Writer.zig",
+      "sha256": "e078c9f77fa6a6d529fdb2796f4de4796ac431e948a245c32ea18249c09bf631",
+      "license": "MIT",
+      "ref": "https://github.com/ziglang/zig/pull/24452",
+      "expect": [
+        {"rule": "move-out-without-restore", "line": 2448, "note": "the list is moved out and not restored if toOwnedSlice fails"},
+        {"rule": "move-out-without-restore", "line": 2454, "note": "the list is moved out and not restored if toOwnedSlice fails"}
+      ]
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "294db62d926ef82f2beb86e7e5ddf8d69092864a",
+      "path": "lib/std/Io/Writer.zig",
+      "sha256": "35b5f6f3ef42e364ce466c0e4a33b3e341769a91f70835391a352b71d7a7d908",
+      "license": "MIT",
+      "ref": "https://github.com/ziglang/zig/pull/24452",
+      "expect_not": [
+        {"rule": "move-out-without-restore", "line": 2448, "note": "after the fix: a defer restores it"},
+        {"rule": "move-out-without-restore", "line": 2455, "note": "after the fix: a defer restores it"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "9a27ef75697d713dba18b7a9762308197014ecca",
+      "path": "src/sql/mysql/protocol/ColumnDefinition41.zig",
+      "sha256": "8068db509e2be22c9efa5b7cbd18a18c2893e3dee2c9b04ea20246511fd747de",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/28633",
+      "expect": [
+        {"rule": "overwrite-without-deinit", "line": 80, "note": "the previous identifier is overwritten without freeing"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "d7b37496a94e8594a2e199e226690b7e1335722b",
+      "path": "src/sql/mysql/protocol/ColumnDefinition41.zig",
+      "sha256": "21b53d9bb5d7fe6b07721302dde9fc6794c99c781af9c6ff9d5bf1cd3907adaf",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/28633",
+      "expect_not": [
+        {"rule": "overwrite-without-deinit", "line": 82, "note": "after the fix: deinit first"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "b34c77553079642396e9d2ba495a00d238a27a56",
+      "path": "src/bun.js/VirtualMachine.zig",
+      "sha256": "80c920abfeede9b4c0b7a4fcf8069e62aaaf9b627dbf4f52b81ba017bae41eca",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/30223",
+      "expect": [
+        {"rule": "borrowed-slice-into-out-param", "line": 2014, "note": "result.path can borrow from a buffer freed on return"}
+      ]
+    },
+    {
+      "repo": "oven-sh/bun",
+      "rev": "38a6a7ebf7c3a37733999ccc78d03998e5257fa0",
+      "path": "src/bun.js/VirtualMachine.zig",
+      "sha256": "52f547b8d6bc71ab87eb69bf6a4cf3dfc874aae57cf553a047ef061cf0c2c4f1",
+      "license": "MIT",
+      "ref": "https://github.com/oven-sh/bun/pull/30223",
+      "expect_not": [
+        {"rule": "borrowed-slice-into-out-param", "line": 2017, "note": "after the fix: the string is cloned"}
+      ]
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "71f6780c98c0f84668385a901bb591d19aa3944d",
+      "path": "lib/std/Io/Uring.zig",
+      "sha256": "667993e8870e2ea636025a768ba109ee3b0647ad2f4536f20b44c41fba9803f2",
+      "license": "MIT"
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "dba1bf935390ddb0184a4dc72245454de6c06fd2",
+      "path": "lib/std/compress/lzma.zig",
+      "sha256": "13ddeef75def3b974fe9fcc8a85a9b682ba62c9d009320462417fab06a6c8c77",
+      "license": "MIT"
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "dba1bf935390ddb0184a4dc72245454de6c06fd2",
+      "path": "lib/std/compress/lzma2.zig",
+      "sha256": "5b271531a90961a0897d3246a12e8b7eb6024ae165bf6d8b2d1148ea952569bd",
+      "license": "MIT"
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "dba1bf935390ddb0184a4dc72245454de6c06fd2",
+      "path": "lib/std/compress/xz/Decompress.zig",
+      "sha256": "4a0ed03aa619f4def59e25f858460f364ec4934304feeb687c09fd675c5a2c37",
+      "license": "MIT"
+    },
+    {
+      "repo": "ziglang/zig",
+      "rev": "dba1bf935390ddb0184a4dc72245454de6c06fd2",
+      "path": "lib/std/zig/llvm/BitcodeReader.zig",
+      "sha256": "d2c00bb63a05bbcf3f7d72c52f0f91c97c67928c30801a0fcad9c3147142d54f",
+      "license": "MIT"
     }
   ]
 }

@@ -210,8 +210,7 @@ class ExternalCache(unittest.TestCase):
         with self.assertRaisesRegex(acc.HarnessError, "not in cache"):
             acc.load_external(self.manifest, self.cache, RULES, offline=True)
 
-    def test_truncated_download_names_file_in_error_json(self):
-        from http.client import IncompleteRead
+    def check_fetch_error_names_file(self, exc):
         from unittest import mock
 
         self.write(self.entry)
@@ -222,7 +221,7 @@ class ExternalCache(unittest.TestCase):
         with mock.patch.object(sys, "argv", argv), \
                 mock.patch.object(acc, "known_rule_ids", return_value=RULES), \
                 mock.patch.object(acc.urllib.request, "urlopen") as urlopen:
-            urlopen.return_value.__enter__.return_value.read.side_effect = IncompleteRead(b"pub", 12)
+            urlopen.return_value.__enter__.return_value.read.side_effect = exc
             with self.assertRaises(SystemExit) as raised:
                 acc.main()
         self.assertEqual(raised.exception.code, 2)
@@ -231,9 +230,17 @@ class ExternalCache(unittest.TestCase):
         self.assertEqual((data["status"], data["phase"]), ("error", "fetch"))
         [error] = data["errors"]
         self.assertEqual(error["file"], "o/r@aaaaaaaaaaaa/src/x.zig")
-        self.assertIn("IncompleteRead", error["message"])
+        self.assertIn(str(exc), error["message"])
         self.assertFalse(os.path.exists(
             os.path.join(self.cache, "o/r", "a" * 40, "src/x.zig")))
+
+    def test_truncated_download_names_file_in_error_json(self):
+        from http.client import IncompleteRead
+        self.check_fetch_error_names_file(IncompleteRead(b"pub", 12))
+
+    def test_malformed_response_names_file_in_error_json(self):
+        from http.client import BadStatusLine
+        self.check_fetch_error_names_file(BadStatusLine("junk"))
 
 
 class CountsOnly(unittest.TestCase):

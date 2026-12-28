@@ -2,17 +2,17 @@
   "corpus": [
     "tools/metrics/external_corpus.json"
   ],
-  "files": 37,
+  "files": 60,
   "labels": {
-    "expect": 31,
-    "expect_not": 25
+    "expect": 44,
+    "expect_not": 38
   },
   "overall": {
-    "tp": 19,
+    "tp": 23,
     "fp": 0,
-    "fn": 12,
+    "fn": 21,
     "precision": 1.0,
-    "recall": 0.6129
+    "recall": 0.5227
   },
   "rules": {
     "asymmetric-field-free": {
@@ -25,7 +25,7 @@
     "borrowed-slice-into-out-param": {
       "tp": 0,
       "fp": 0,
-      "fn": 2,
+      "fn": 3,
       "precision": null,
       "recall": 0.0
     },
@@ -85,17 +85,38 @@
       "precision": null,
       "recall": 0.0
     },
-    "missing-errdefer-between-tries": {
-      "tp": 4,
+    "memset-undef-after-len-truncation": {
+      "tp": 2,
       "fp": 0,
       "fn": 0,
       "precision": 1.0,
       "recall": 1.0
     },
-    "overwrite-without-deinit": {
+    "missing-errdefer-between-tries": {
+      "tp": 4,
+      "fp": 0,
+      "fn": 1,
+      "precision": 1.0,
+      "recall": 0.8
+    },
+    "missing-errdefer-on-out-param": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 3,
+      "precision": null,
+      "recall": 0.0
+    },
+    "move-out-without-restore": {
       "tp": 0,
       "fp": 0,
       "fn": 2,
+      "precision": null,
+      "recall": 0.0
+    },
+    "overwrite-without-deinit": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 3,
       "precision": null,
       "recall": 0.0
     },
@@ -120,6 +141,20 @@
       "precision": 1.0,
       "recall": 1.0
     },
+    "reset-skips-pooled-resource-release": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 1,
+      "precision": null,
+      "recall": 0.0
+    },
+    "return-borrowed-payload": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
     "sentinel-strip-free-size-mismatch": {
       "tp": 1,
       "fp": 0,
@@ -128,6 +163,13 @@
       "recall": 1.0
     },
     "stack-fallback-escape": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "tagged-union-retag-with-old-payload-read": {
       "tp": 1,
       "fp": 0,
       "fn": 0,

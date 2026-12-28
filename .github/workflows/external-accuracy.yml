@@ -26,7 +26,7 @@ jobs:
           restore-keys: zbc-corpus-v1-
       - name: Build zbc
         timeout-minutes: 5
-        run: zig build -j4
+        run: zig build -Doptimize=ReleaseSafe -j4
       - name: Fetch and verify pinned corpus
         id: fetch
         timeout-minutes: 4

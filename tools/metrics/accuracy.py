@@ -53,7 +53,7 @@ import subprocess
 import sys
 import urllib.request
 from collections import defaultdict
-from http.client import IncompleteRead
+from http.client import HTTPException
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -251,7 +251,7 @@ def fetch(entry, cache, offline):
         try:
             with urllib.request.urlopen(url, timeout=60) as r:
                 data = r.read()
-        except (IncompleteRead, OSError) as e:
+        except (HTTPException, OSError) as e:
             raise HarnessError(f"fetching {url}: {e}")
         got = hashlib.sha256(data).hexdigest()
         if got != want:
