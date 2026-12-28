@@ -482,6 +482,7 @@ fn structOnlyHoldsPrimitivesOrPointers(tree: *const Ast, ti: *const file_model.T
     const tags = tree.tokens.items(.tag);
     if (ti.fields.len == 0) return false;
     for (ti.fields) |f| {
+        if (f.type_first >= tags.len or f.type_last >= tags.len) return false;
         var t = f.type_first;
         while (t <= f.type_last and tags[t] == .question_mark) : (t += 1) {}
         if (t > f.type_last) return false;
@@ -935,6 +936,27 @@ fn report(
 }
 
 // ── Tests ──────────────────────────────────────────────────
+
+test "structOnlyHoldsPrimitivesOrPointers skips unavailable field tokens" {
+    const gpa = std.testing.allocator;
+    var tree = try Ast.parse(gpa, "const Payload = struct { size: usize };", .{});
+    defer tree.deinit(gpa);
+    var model = try file_model.build(gpa, &tree);
+    defer model.deinit();
+    var ti = model.findType("Payload").?.*;
+    try std.testing.expect(structOnlyHoldsPrimitivesOrPointers(&tree, &ti));
+
+    const field = ti.findField("size").?.*;
+    const unavailable: Ast.TokenIndex = @intCast(tree.tokens.len);
+    var fields = [_]file_model.FieldInfo{field};
+    ti.fields = &fields;
+
+    fields[0].type_last = unavailable;
+    try std.testing.expect(!structOnlyHoldsPrimitivesOrPointers(&tree, &ti));
+
+    fields[0].type_first = unavailable;
+    try std.testing.expect(!structOnlyHoldsPrimitivesOrPointers(&tree, &ti));
+}
 
 test "defer arena.deinit + out-param write using arena fires" {
     try testing.expectFires(check, R,
