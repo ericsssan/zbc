@@ -1137,3 +1137,30 @@ test "namespace defer (defer posix.close) is not tracked as local — does NOT f
         \\
     );
 }
+
+test "cross-file detector: borrowed out field distinguishes slice and scalar structs" {
+    // The temporary owns no storage and its slice points to a string literal.
+    const src =
+        \\const Payload = @import("types.zig").Payload;
+        \\const Result = struct { payload: Payload };
+        \\const Temporary = struct {
+        \\    payload: Payload = .{},
+        \\    fn deinit(_: Temporary) void {}
+        \\};
+        \\pub fn fill(out: *Result) void {
+        \\    const temporary: Temporary = .{};
+        \\    defer temporary.deinit();
+        \\    out.payload = temporary.payload;
+        \\}
+    ;
+    try testing.expectAcrossImport(check, src,
+        \\pub const Payload = struct {
+        \\    bytes: []const u8 = "sample",
+        \\};
+    , 10);
+    try testing.expectAcrossImport(check, src,
+        \\pub const Payload = struct {
+        \\    size: usize = 6,
+        \\};
+    , null);
+}

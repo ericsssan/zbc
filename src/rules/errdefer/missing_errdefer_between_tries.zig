@@ -948,3 +948,37 @@ test "close under an if before the next try still fires (issue #41)" {
         \\}
     );
 }
+
+test "cross-file detector: missing errdefer depends on the imported cleanup method" {
+    // Both versions convert a number without acquiring any resource.
+    const src =
+        \\const types = @import("types.zig");
+        \\pub fn decode(value: u8) !u8 {
+        \\    const packet = try types.Packet.fromJS(value);
+        \\    try validate(value);
+        \\    return packet.value;
+        \\}
+        \\fn validate(value: u8) error{Reserved}!void {
+        \\    if (value == 0) return error.Reserved;
+        \\}
+    ;
+    try testing.expectAcrossImport(check, src,
+        \\pub const Packet = struct {
+        \\    value: u8,
+        \\    pub fn fromJS(value: u8) error{Reserved}!Packet {
+        \\        if (value == 255) return error.Reserved;
+        \\        return .{ .value = value };
+        \\    }
+        \\    pub fn deinit(_: Packet) void {}
+        \\};
+    , 3);
+    try testing.expectAcrossImport(check, src,
+        \\pub const Packet = struct {
+        \\    value: u8,
+        \\    pub fn fromJS(value: u8) error{Reserved}!Packet {
+        \\        if (value == 255) return error.Reserved;
+        \\        return .{ .value = value };
+        \\    }
+        \\};
+    , null);
+}

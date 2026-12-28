@@ -298,6 +298,34 @@ test "sentinel-strip-free-size-mismatch: non-sentinel [*]u8 ptr does NOT fire" {
     try std.testing.expectEqual(@as(usize, 0), problems.items.len);
 }
 
+test "cross-file detector: free distinguishes sentinel and plain many-item pointers" {
+    // The recorder observes the slice length without freeing memory.
+    const src =
+        \\const types = @import("types.zig");
+        \\const ReleaseLog = struct {
+        \\    size: usize = 0,
+        \\    fn free(log: *ReleaseLog, bytes: []const u8) void {
+        \\        log.size = bytes.len;
+        \\    }
+        \\};
+        \\pub fn recordRelease(log: *ReleaseLog, view: types.ByteView) void {
+        \\    log.free(view.ptr[0..view.len]);
+        \\}
+    ;
+    try testing.expectAcrossImport(check, src,
+        \\pub const ByteView = struct {
+        \\    ptr: [*:0]const u8 = "sample",
+        \\    len: usize = 6,
+        \\};
+    , 9);
+    try testing.expectAcrossImport(check, src,
+        \\pub const ByteView = struct {
+        \\    ptr: [*]const u8 = "sample",
+        \\    len: usize = 6,
+        \\};
+    , null);
+}
+
 test "sentinel-strip-free-size-mismatch: alloc.free(slice) directly doesn't fire" {
     const gpa = std.testing.allocator;
     var problems = try testing.runRule(gpa, check,

@@ -17,6 +17,7 @@ const Ast = std.zig.Ast;
 const config_mod = @import("config.zig");
 const problem = @import("problem.zig");
 const file_cache = @import("cache/file_cache.zig");
+const ProjectCache = @import("cache/project_cache.zig").ProjectCache;
 const detectors = @import("detectors.zig");
 
 const Problem = problem.Problem;
@@ -72,6 +73,47 @@ fn runRegistered(
             detectors.reportMismatch(d.id, detectors.foreignId(d.id, problems.items).?);
         return err;
     };
+}
+
+/// Run one registered detector on a consumer importing "types.zig".
+/// A null line expects silence. Each fixture gets its own project index.
+pub fn expectAcrossImport(
+    check_fn: CheckFn,
+    src: [:0]const u8,
+    types_src: []const u8,
+    expected_line: ?u32,
+) !void {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, ".git", .default_dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "types.zig", .data = types_src });
+    try tmp.dir.writeFile(io, .{ .sub_path = "consumer.zig", .data = src });
+    const path = try std.fs.path.join(gpa, &.{ ".zig-cache", "tmp", &tmp.sub_path, "consumer.zig" });
+    defer gpa.free(path);
+
+    var tree = try Ast.parse(gpa, src, .{});
+    defer tree.deinit(gpa);
+    try std.testing.expectEqual(0, tree.errors.len);
+    var project = ProjectCache.init(gpa, io);
+    defer project.deinit();
+    var cache = FileCache.init(gpa, &tree);
+    defer cache.deinit();
+    cache.setProject(&project, path);
+
+    const detector = detectors.byCheck(check_fn).?;
+    const config: config_mod.Config = .{ .enabled = &.{detector.invariant} };
+    var problems: std.ArrayListUnmanaged(Problem) = .empty;
+    defer freeProblems(gpa, &problems);
+    try runRegistered(detector, gpa, &tree, &cache, &config, &problems);
+    if (expected_line) |line| {
+        try std.testing.expectEqual(1, problems.items.len);
+        try std.testing.expectEqualStrings(detector.id, problems.items[0].rule_id);
+        try std.testing.expectEqual(line, problems.items[0].start.line);
+    } else {
+        try std.testing.expectEqual(0, problems.items.len);
+    }
 }
 
 /// Run `check_fn` against `src` with a custom config.  Used by
