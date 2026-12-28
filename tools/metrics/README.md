@@ -206,8 +206,8 @@ findings that changed category, and needs no Zig, so it takes seconds.
   gate checks PR associations for the pushed commits. For a label
   override, every commit must have an associated PR, and every
   associated PR must be merged into this repository's main branch and
-  carry the override label. A trailer can allow a recall drop only when
-  every lookup confirms no associated PR. A failed lookup or a mix of
+  carry the label for the approval being checked. A trailer can allow a
+  recall drop only when every lookup confirms no associated PR. A failed lookup or a mix of
   associated and unassociated commits grants neither override.
 - If the base has no baseline yet (the PR that adds it), the check is
   skipped. After a force push to main the pre-push commit is no longer
@@ -240,9 +240,15 @@ still lists the old line, so run `--update-baseline` to refresh it.
 
 The workflow runs the base revision's comparator and reads the
 candidate baseline as JSON. Changes under `.github/workflows/` or
-`tools/metrics/` require the `accuracy-baseline-change` PR label even
-when recall holds. This excludes the three metrics baseline JSON files
-and this README. The direct-push trailer applies only to recall drops.
+`tools/metrics/` require the `accuracy-gate-change` PR label even when
+recall holds. This excludes the three metrics baseline JSON files and
+this README. A PR that changes protected paths and lowers recall needs
+both labels. The direct-push trailer applies only to recall drops.
+
+GitHub labels are attached to the PR and persist across new pushes.
+Each new push re-runs the workflow with the PR's labels. Reviewers
+should re-check the latest diff and remove any label whose approval no
+longer applies.
 
 GitHub's `pull_request` workflow definition still comes from the PR
 merge revision, so edits to workflows need review. Making **Baseline

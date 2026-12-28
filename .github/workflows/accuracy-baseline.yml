@@ -62,47 +62,62 @@ jobs:
       - name: Check the label and direct-push override policy
         id: policy
         env:
-          PR_HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'accuracy-baseline-change') }}
+          PR_HAS_GATE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'accuracy-gate-change') }}
+          PR_HAS_RECALL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'accuracy-baseline-change') }}
           TRUSTED_SHA: ${{ steps.base.outputs.trusted }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          has_label=false
+          has_gate_label=false
+          has_recall_label=false
           allow_drop=false
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            has_label=$PR_HAS_LABEL
+            has_gate_label=$PR_HAS_GATE_LABEL
+            has_recall_label=$PR_HAS_RECALL_LABEL
           else
             # Look up the entire pushed range, including commits in a rebase
             # or batch push. A failed lookup cannot establish a direct push.
             commits=$(git rev-list "$TRUSTED_SHA..$GITHUB_SHA")
             association=
+            all_have_gate_label=true
+            all_have_recall_label=true
             for commit in $commits; do
               if ! pages=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$commit/pulls") ||
-                 ! result=$(jq -er --arg repository "$GITHUB_REPOSITORY" '
+                 ! approval=$(jq -er --arg repository "$GITHUB_REPOSITORY" '
+                   def all_have_label($label): all(.[]; any(.labels[]; .name == $label));
                    if type != "array" or length == 0 or any(.[]; type != "array") then
                      error("expected pages of pull requests")
                    else
-                     add | if length == 0 then "none"
+                     add | if length == 0 then "none false false"
                      elif all(.[]; .merged_at != null and .base.ref == "main"
-                       and .base.repo.full_name == $repository
-                       and any(.labels[]; .name == "accuracy-baseline-change"))
-                     then "labeled" else "unlabeled" end
+                       and .base.repo.full_name == $repository)
+                     then ["merged", all_have_label("accuracy-gate-change"),
+                           all_have_label("accuracy-baseline-change")] | join(" ")
+                     else "ineligible false false" end
                    end
                  ' <<< "$pages"); then
                 echo "::warning::Could not determine PR association for $commit."
                 association=unknown
                 break
               fi
+              read -r result gate_label recall_label <<< "$approval"
               if [ -n "$association" ] && [ "$association" != "$result" ]; then
                 association=mixed
                 break
               fi
               association=$result
-              if [ "$association" = unlabeled ]; then
+              if [ "$association" = ineligible ]; then
                 break
               fi
+              if [ "$gate_label" != true ]; then
+                all_have_gate_label=false
+              fi
+              if [ "$recall_label" != true ]; then
+                all_have_recall_label=false
+              fi
             done
-            if [ "$association" = labeled ]; then
-              has_label=true
+            if [ "$association" = merged ]; then
+              has_gate_label=$all_have_gate_label
+              has_recall_label=$all_have_recall_label
             elif [ "$association" = none ]; then
               trailers=$(git log --format="%(trailers:key=Accuracy-Baseline-Change,valueonly)" \
                            "$TRUSTED_SHA..$GITHUB_SHA")
@@ -127,13 +142,13 @@ jobs:
             if [ "$status" -ne 1 ]; then
               exit "$status"
             fi
-            if [ "$has_label" != true ]; then
-              echo "::error::Changes to workflows or the metrics harness require the accuracy-baseline-change PR label."
+            if [ "$has_gate_label" != true ]; then
+              echo "::error::Changes to workflows or the metrics harness require the accuracy-gate-change PR label."
               exit 1
             fi
           fi
 
-          if [ "$has_label" = true ]; then
+          if [ "$has_recall_label" = true ]; then
             allow_drop=true
             echo "::notice::The PR has the accuracy-baseline-change label."
           fi

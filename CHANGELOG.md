@@ -14,6 +14,10 @@ All notable changes to this project are documented here. Versions follow [Semant
 
 ### Fixed
 
+- The accuracy baseline gate uses the base revision's comparator, requires
+  separate approval for gate changes and recall drops, and accepts a push
+  trailer only when the pushed commits have no associated PR
+  ([#45](https://github.com/ericsssan/zbc/issues/45)).
 - `tagged-union-payload-early-exit` now recognizes a possible borrow in
   `local.payload.?.method()` when the analyzer resolves a direct inline optional
   payload and a pointer receiver ([#65](https://github.com/ericsssan/zbc/issues/65)).
