@@ -83,9 +83,9 @@ precision, because nobody has triaged them yet. An entry with
 it's scored like an in-repo file.
 
 The **External accuracy (advisory)** workflow runs nightly at 02:23 UTC
-and can be dispatched from Actions. It checks the corpus hashes even on
-a cache hit, reports precision and recall without enforcing a baseline,
-and uploads `external-accuracy.json`, which holds counts only. A
+and can be dispatched from Actions. It builds zbc with ReleaseSafe,
+checks the corpus hashes even on a cache hit, reports precision and recall
+without enforcing a baseline, and uploads `external-accuracy.json`, which holds counts only. A
 completed report has
 `"status": "complete"`. A failed run uploads `"status": "error"` with a
 `phase` of `setup`, `fetch`, or `scan`. When the harness reports an error,
@@ -106,9 +106,9 @@ hold only the file and label totals and the per-rule and overall counts.
 it local. With a counts-only baseline, a run compares recall and counts
 but can't list which findings changed.
 
-To add an external case, take the upstream PR's base commit (`gh pr view
-N --repo O/R --json baseRefOid`), find the bug line in that revision,
-and add an entry with the repo, rev, path, `sha256` (`shasum -a 256`),
+To add an external case, take the upstream commit the fix was applied to
+(the first parent of the PR's merge commit), find the bug line in that
+revision, and add an entry with the repo, rev, path, `sha256` (`shasum -a 256`),
 licence, PR link and labels. Then run `--external --update-baseline`.
 
 ## Running it
@@ -287,11 +287,11 @@ old numbers won't be caught.
 Both FNs are `partial-union-write`, where the half-written union is read
 by another function.
 
-`accuracy_baseline_external.json` (pinned 37-file external sample):
+`accuracy_baseline_external.json` (pinned 60-file external sample):
 
 | Run | TP | FP | FN | precision | recall |
 |---|---:|---:|---:|---:|---:|
-| Current baseline | 19 | 0 | 12 | n/a | 61.3% |
+| Current baseline | 23 | 0 | 21 | n/a | 52.3% |
 
 The sample is too small and too skewed to estimate zbc's precision or
 recall in general:
@@ -301,8 +301,10 @@ recall in general:
 - Every file is open-world, so a false positive is counted only on a
   labeled fixed site. A precision figure would say nothing about
   precision on real code, so none is quoted.
-- Files that use bun's `#private` field syntax don't parse with stock Zig,
-  so the harness can't score them.
+- Some upstream files, such as those using bun's `#private` field syntax,
+  don't parse with stock Zig 0.17.0, so the harness can't score them.
+- Five Zig standard library files carry no labels. They add scan coverage
+  only.
 
 ## regress.py
 
