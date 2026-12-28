@@ -43,7 +43,7 @@ pub fn check(
 
     var node_idx: u32 = 1;
     while (node_idx < tree.nodes.len) : (node_idx += 1) {
-        const node: Ast.Node.Index = @enumFromInt(node_idx);
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(node_idx));
         if (tree.nodeTag(node) != .fn_decl) continue;
         if (returnsType(tree, node)) continue;
         const body = bodyOf(tree, node) orelse continue;
@@ -226,9 +226,12 @@ fn chainMayBorrowReceiver(
     while (t + 2 <= last) {
         switch (tags[t]) {
             .period => {
-                if (tags[t + 1] != .identifier) break;
-                if (tags[t + 2] == .l_paren and !callDoesNotBorrowReceiver(tree, cache, root, t))
-                    return true;
+                switch (tags[t + 1]) {
+                    .identifier => if (tags[t + 2] == .l_paren and !callDoesNotBorrowReceiver(tree, cache, root, t))
+                        return true,
+                    .question_mark => if (!unwrapsInlineReceiver(tree, cache, root, t)) break,
+                    else => break,
+                }
                 t += 2;
             },
             .l_bracket => {
@@ -237,6 +240,27 @@ fn chainMayBorrowReceiver(
             },
             else => break,
         }
+    }
+    return false;
+}
+
+fn unwrapsInlineReceiver(
+    tree: *const Ast,
+    cache: *const file_cache_mod.FileCache,
+    root: Ast.TokenIndex,
+    dot: Ast.TokenIndex,
+) bool {
+    const resolver = cache.zls orelse return false;
+    for (tree.nodes.items(.tag), tree.nodes.items(.main_token), 0..) |tag, main, i| {
+        if (tag != .unwrap_optional or main != dot) continue;
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        if (tree.firstToken(node) != root) continue;
+
+        // An optional container holds its payload inline. Unwrapping an
+        // optional pointer instead gives access to the pointee's storage.
+        const resolved = (resolver.analyser.resolveTypeOfNode(.of(node, resolver.handle)) catch return false) orelse
+            return false;
+        return resolved.data == .container;
     }
     return false;
 }
@@ -649,4 +673,59 @@ test "tagged-union-payload-early-exit: bare local receiver with the same name as
         \\fn compute() !u32 { return error.Failed; }
         \\
     );
+}
+
+test "tagged-union-payload-early-exit: optional unwrap preserves inline receiver storage (#65)" {
+    const resolver_mod = @import("../../type_resolver.zig");
+    const gpa = std.testing.allocator;
+    var ctx: resolver_mod.TypeContext = undefined;
+    try ctx.init(gpa, std.testing.io);
+    defer ctx.deinit();
+
+    const prelude =
+        \\const Cell = struct {
+        \\    value: u32 = 1,
+        \\    fn readPtr(self: *const Cell) u32 { return self.value; }
+        \\    fn readValue(self: Cell) u32 { return self.value; }
+        \\};
+        \\fn next() error{Unused}!u32 { return 2; }
+        \\
+    ;
+
+    // All methods return a scalar, and next always succeeds. The rule models
+    // pointer receivers as potential borrows regardless of the method body.
+    const cases = [_]struct {
+        name: []const u8,
+        payload: []const u8,
+        init: []const u8,
+        method: []const u8,
+        count: usize,
+    }{
+        .{ .name = "inline-value", .payload = "?Cell", .init = "Cell{}", .method = "readValue", .count = 0 },
+        .{ .name = "caller-pointer", .payload = "?*const Cell", .init = "cell", .method = "readPtr", .count = 0 },
+        .{ .name = "inline-pointer", .payload = "?Cell", .init = "Cell{}", .method = "readPtr", .count = 1 },
+    };
+    inline for (cases) |case| {
+        const src: [:0]const u8 = prelude ++
+            "const State = union(enum) { active: " ++ case.payload ++ ", done: u32 };\n" ++
+            "fn update(cell: *const Cell) !State {\n" ++
+            "    _ = &cell;\n" ++
+            "    var state: State = .{ .active = " ++ case.init ++ " };\n" ++
+            "    _ = state.active.?." ++ case.method ++ "();\n" ++
+            "    state = .{ .done = try next() };\n" ++
+            "    return state;\n" ++
+            "}\n";
+        var resolver: resolver_mod.TypeResolver = undefined;
+        try resolver.init(&ctx, gpa, "/" ++ case.name ++ ".zig", src);
+        defer resolver.deinit();
+        const tree = &resolver.handle.tree;
+        try std.testing.expectEqual(0, tree.errors.len);
+        var cache = file_cache_mod.FileCache.init(gpa, tree);
+        defer cache.deinit();
+        cache.setZls(&resolver);
+        var problems: std.ArrayListUnmanaged(Problem) = .empty;
+        defer testing.freeProblems(gpa, &problems);
+        try check(gpa, tree, &cache, &config_mod.Default, &problems);
+        try std.testing.expectEqual(case.count, problems.items.len);
+    }
 }

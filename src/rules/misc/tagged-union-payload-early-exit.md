@@ -75,7 +75,9 @@ resolve.value = .{ .err = msg };
   `x.payload[i].method()` when the indexed operand resolves to an array value,
   as with an inline array payload. Resolved by-value methods on array elements
   still count as reads. Indexing a slice or pointer accesses its backing storage,
-  so the rule stops the receiver chain there. Explicit
+  so the rule stops the receiver chain there. The rule follows `x.payload.?.method()`
+  when the unwrap resolves to an inline container. Unwrapping an optional
+  pointer accesses the pointee's storage, where the rule stops the chain. Explicit
   address-taking, including `&x` and `&(x.payload.field)`, also counts even
   when the address is passed to a function-pointer field callback. For
   `switch (x)` with a bare local identifier `x` as its operand, an arm's
