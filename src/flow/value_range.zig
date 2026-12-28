@@ -43,6 +43,15 @@
 //!                  through a pointer.
 //!                  Never added by straight-line code (growth is not tracked
 //!                  here) — only guards establish non-emptiness.
+//! Element access:  `provesNonemptyCountingAccess` also takes `c[0]` as proof
+//!                  that `c` is non-empty on the paths that evaluate it: not
+//!                  one in an `if` arm, a `switch` prong, a loop body, a
+//!                  `defer` or the right side of `and`/`or`/`orelse`/`catch`.
+//!                  It does not look at the type, so a sentinel-terminated
+//!                  `c` counts although `c[0]` is valid there when empty.
+//! Field scalars:   a field path (`s.n`) asked about by name is refined by the
+//!                  same conditions and dropped by a write to it or a parent,
+//!                  or by a call.
 //! Container const: `const N = <positive int literal>;` declared in a container
 //!                  around the use makes `N` nonzero.  Zig forbids shadowing,
 //!                  so the bare name `N` there can only mean that declaration.
@@ -400,6 +409,8 @@ const Oracle = struct {
     body_node: ?Ast.Node.Index = null,
     /// For `min_len_container`: the threshold N — is `target.len >= N`?
     min_n: u64 = 0,
+    /// Does `target[0]` prove `target` non-empty?
+    element_access: bool = false,
     /// Optional type engine, used only to confirm a comparison operand is an
     /// UNSIGNED integer (so `key > operand` soundly implies `key >= 1`).  Null
     /// in unit tests → the type-gated `>` generalization simply doesn't apply.
@@ -550,6 +561,27 @@ pub fn provesNonempty(
     return run(gpa, tree, body_node, .nonempty_container, target, use_token, 0, cache);
 }
 
+/// `provesNonempty`, also taking an evaluated `target[0]` as proof.
+pub fn provesNonemptyCountingAccess(
+    gpa: std.mem.Allocator,
+    tree: *const Ast,
+    body_node: Ast.Node.Index,
+    target: []const u8,
+    use_token: Ast.TokenIndex,
+    cache: ?*file_cache_mod.FileCache,
+) bool {
+    return runOracle(.{
+        .gpa = gpa,
+        .tree = tree,
+        .query = .nonempty_container,
+        .target = target,
+        .use_token = use_token,
+        .body_node = body_node,
+        .element_access = true,
+        .cache = cache,
+    });
+}
+
 /// Is container `target` provably of length >= `n` at `use_token`?  Proven via a
 /// slice-length alias (`target = base[0..S]` ⟹ `target.len == S`) whose scalar
 /// `S` has a known constant value >= n (e.g. from an enclosing `switch (S)` arm).
@@ -576,7 +608,7 @@ fn run(
     min_n: u64,
     cache: ?*file_cache_mod.FileCache,
 ) bool {
-    var oracle: Oracle = .{
+    return runOracle(.{
         .gpa = gpa,
         .tree = tree,
         .query = query,
@@ -585,11 +617,16 @@ fn run(
         .body_node = body_node,
         .min_n = min_n,
         .cache = cache,
-    };
+    });
+}
+
+fn runOracle(initial: Oracle) bool {
+    var oracle = initial;
+    const gpa = oracle.gpa;
     var st: State = .{};
     defer st.deinit(gpa);
     defer if (oracle.own_index) |*index| index.deinit(gpa);
-    const flow = analyzeNode(&oracle, body_node, &st) catch return false;
+    const flow = analyzeNode(&oracle, oracle.body_node.?, &st) catch return false;
     return flow.answer orelse false;
 }
 
@@ -599,6 +636,7 @@ fn analyzeNode(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!
     // overwrite a container.  Control flow applies this arm by arm.
     if (flow.answer == null and !o.tokenInNode(node) and !isControlFlow(o.tree.nodeTag(node))) {
         try applyMutations(o, o.tree.firstToken(node), o.tree.lastToken(node), st);
+        try addElementAccess(o, node, o.tree.lastToken(node), st);
     }
     return flow;
 }
@@ -670,12 +708,13 @@ fn analyzeNodeKind(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemo
         .@"return", .@"break", .@"continue", .unreachable_literal => {
             var flow: Flow = .{ .diverged = true };
             if (o.tokenInNode(node)) {
-                // Descend into a `return <expr>;` operand so short-circuit
-                // refinement (bool_and/bool_or) applies before answering.
-                const operand: ?Ast.Node.Index = if (tree.nodeTag(node) == .@"return")
-                    tree.nodeData(node).opt_node.unwrap()
-                else
-                    null;
+                // Descend into the operand so short-circuit refinement
+                // (bool_and/bool_or) applies before answering.
+                const operand: ?Ast.Node.Index = switch (tree.nodeTag(node)) {
+                    .@"return" => tree.nodeData(node).opt_node.unwrap(),
+                    .@"break", .@"continue" => tree.nodeData(node).opt_token_and_opt_node[1].unwrap(),
+                    else => null,
+                };
                 if (operand) |e| {
                     const sub = try analyzeNode(o, e, st);
                     flow.answer = sub.answer orelse o.answerAt(st);
@@ -688,14 +727,64 @@ fn analyzeNodeKind(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemo
                 if (!o.tokenInNode(node) or o.tokenInNode(cond)) return analyzeAssert(o, cond, st);
             }
             if (o.tokenInNode(node)) {
-                // A call earlier in the same statement (`bump() + buf[gn - 1]`).
-                dropTargetAtCall(o, tree.firstToken(node), o.use_token, st);
-                if (o.use_token > tree.firstToken(node))
-                    try applyMutations(o, tree.firstToken(node), o.use_token - 1, st);
+                // An `and`, `if`, block, … inside this expression that holds
+                // the use decides what is known there.
+                const inner = try enclosingWithin(o, node);
+                const end = if (inner) |n| tree.firstToken(n) else o.use_token;
+                // A call that has returned earlier in the same statement
+                // (`bump() + buf[gn - 1]`, not `f(buf[gn - 1])`).
+                if (returnedCallIn(tree, tree.firstToken(node), end) and targetCallWritable(o))
+                    st.forgetScalar(o.target);
+                if (end > tree.firstToken(node)) {
+                    try applyMutations(o, tree.firstToken(node), end - 1, st);
+                    try addElementAccess(o, node, end - 1, st);
+                }
+                if (inner) |n| {
+                    const flow = try analyzeNode(o, n, st);
+                    return .{ .answer = flow.answer orelse o.answerAt(st) };
+                }
                 return .{ .answer = o.answerAt(st) };
             }
             return .{};
         },
+    }
+}
+
+/// The outermost node strictly inside `node`, holding the use, that changes
+/// what is known there.
+fn enclosingWithin(o: *Oracle, node: Ast.Node.Index) error{OutOfMemory}!?Ast.Node.Index {
+    const index = try o.flowIndex();
+    const first = o.tree.firstToken(node);
+    const last = o.tree.lastToken(node);
+    var out: ?Ast.Node.Index = null;
+    var span = index.branching.at(o.use_token);
+    while (span) |s| : (span = if (s.parent == FlowIndex.none) null else index.branching.spans.items[s.parent]) {
+        if (s.first < first or s.last > last or s.node == node) break;
+        out = s.node;
+    }
+    return out;
+}
+
+/// Record that the target is non-empty when `node` has evaluated `target[0]`
+/// by token `end`, on every path through `node`, and has not shrunk it since.
+fn addElementAccess(o: *Oracle, node: Ast.Node.Index, end: Ast.TokenIndex, st: *State) error{OutOfMemory}!void {
+    if (!o.element_access) return;
+    const tree = o.tree;
+    const first = tree.firstToken(node);
+    const last = tree.lastToken(node);
+    var t = first;
+    while (t + 3 <= end) : (t += 1) {
+        if (t > 0 and tree.tokenTag(t - 1) == .period) continue;
+        const after = matchPathTokens(tree, t, end, o.target) orelse continue;
+        if (after + 2 > end or tree.tokenTag(after) != .l_bracket or tree.tokenTag(after + 2) != .r_bracket or
+            !std.mem.eql(u8, tree.tokenSlice(after + 1), "0")) continue;
+        const scan = try o.scan();
+        // A part of `node` that need not run (`node` itself has run).
+        if (scan.index.conditional.at(t)) |c| {
+            if (c.first >= first and c.last <= last and (c.first != first or c.last != last)) continue;
+        }
+        if (after + 3 <= end and try mutationIn(scan, after + 3, end, o.target) != .none) continue;
+        try applyRefine(o, st, null, 1, o.target, 1);
     }
 }
 
@@ -840,6 +929,7 @@ fn analyzeAssign(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory
         if (flow.answer != null) return flow;
     }
     if (o.tokenInNode(rhs)) {
+        try evaluateFirst(o, lhs, st);
         const flow = try analyzeNode(o, rhs, st);
         if (flow.answer != null) return flow;
     }
@@ -860,6 +950,12 @@ fn analyzeAssign(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory
         if (lhsRootIdent(o, lhs)) |root| st.dropValueAliasesByRoot(root);
     }
     return .{};
+}
+
+/// `part` (an assignment target, a `switch` operand) runs before what follows it.
+fn evaluateFirst(o: *Oracle, part: Ast.Node.Index, st: *State) error{OutOfMemory}!void {
+    try applyMutations(o, o.tree.firstToken(part), o.tree.lastToken(part), st);
+    try addElementAccess(o, part, o.tree.lastToken(part), st);
 }
 
 /// Root identifier of an assignment LHS path (`self` from `self.bit_length`,
@@ -895,6 +991,7 @@ fn analyzeCompoundAdd(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfM
         if (flow.answer != null) return flow;
     }
     if (o.tokenInNode(rhs)) {
+        try evaluateFirst(o, lhs, st);
         const flow = try analyzeNode(o, rhs, st);
         if (flow.answer != null) return flow;
     }
@@ -930,6 +1027,7 @@ fn analyzeCompoundOther(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutO
         if (flow.answer != null) return flow;
     }
     if (o.tokenInNode(rhs)) {
+        try evaluateFirst(o, lhs, st);
         const flow = try analyzeNode(o, rhs, st);
         if (flow.answer != null) return flow;
     }
@@ -1017,6 +1115,7 @@ fn analyzeAssert(o: *Oracle, cond: Ast.Node.Index, st: *State) error{OutOfMemory
     };
     // The condition may itself shrink a container after testing it.
     try applyMutations(o, o.tree.firstToken(cond), o.tree.lastToken(cond), st);
+    try addElementAccess(o, cond, o.tree.lastToken(cond), st);
     try applyRefine(o, st, refine.then_scalar, refine.then_scalar_min, refine.then_container, refine.then_container_min);
     return .{};
 }
@@ -1105,9 +1204,43 @@ pub fn callInTokens(tree: *const Ast, from: Ast.TokenIndex, to: Ast.TokenIndex) 
     return false;
 }
 
+/// `callInTokens`, counting only calls whose arguments also close before `to`.
+fn returnedCallIn(tree: *const Ast, from: Ast.TokenIndex, to: Ast.TokenIndex) bool {
+    var j = from;
+    while (j + 1 < to) : (j += 1) {
+        if (tree.tokenTag(j + 1) != .l_paren or !callInTokens(tree, j, j + 2)) continue;
+        var depth: u32 = 0;
+        var k = j + 1;
+        while (k < to) : (k += 1) switch (tree.tokenTag(k)) {
+            .l_paren => depth += 1,
+            .r_paren => {
+                depth -= 1;
+                if (depth == 0) return true;
+            },
+            else => {},
+        };
+    }
+    return false;
+}
+
+/// Is `name` a capture (`|name|`, `|x, name|`) written at `t`?
+fn isCaptureAt(tree: *const Ast, t: Ast.TokenIndex, name: []const u8) bool {
+    if (t < 1 or tree.tokenTag(t) != .pipe) return false;
+    switch (tree.tokenTag(t - 1)) {
+        .r_paren, .equal_angle_bracket_right, .keyword_catch, .keyword_else => {},
+        else => return false,
+    }
+    var j = t + 1;
+    while (j + 1 < tree.tokens.len and tree.tokenTag(j) == .identifier) : (j += 2) {
+        if (std.mem.eql(u8, tree.tokenSlice(j), name)) return true;
+        if (tree.tokenTag(j + 1) != .comma) break;
+    }
+    return false;
+}
+
 /// Is `name` a parameter of the function whose body starts at `body_first`
 /// (`name :` at the top level of the prototype's parameter list), or declared
-/// with `var`/`const` in the body — and is its address never taken (`&name`)
+/// with `var`/`const` or a capture in the body — and is its address never taken (`&name`)
 /// in the body?  An escaped local can be written by any later call.
 pub fn nameIsFnLocal(tree: *const Ast, body_first: Ast.TokenIndex, body_last: Ast.TokenIndex, name: []const u8) bool {
     const tags = tree.tokens.items(.tag);
@@ -1142,6 +1275,7 @@ pub fn nameIsFnLocal(tree: *const Ast, body_first: Ast.TokenIndex, body_last: As
     while (!found and j < body_last) : (j += 1) {
         if ((tags[j] == .keyword_var or tags[j] == .keyword_const) and tags[j + 1] == .identifier and
             std.mem.eql(u8, tree.tokenSlice(j + 1), name)) found = true;
+        if (isCaptureAt(tree, j, name)) found = true;
     }
     if (!found) return false;
     j = body_first;
@@ -1209,9 +1343,17 @@ fn nameEscapesInBody(o: *Oracle, name: []const u8) bool {
         }
         if (tag != .identifier or !std.mem.eql(u8, tree.tokenSlice(i), root)) continue;
         if (defer_depth_end != null) return true;
-        if (addressTakenAt(tree.tokens.items(.tag), first, i)) return true;
+        if (addressTakenAt(tree.tokens.items(.tag), first, i) and !isElementAddress(tree, i, last)) return true;
     }
     return false;
+}
+
+/// Is the `&` before the name at `t` applied to an element (`&s[0]`,
+/// `&self.items[i]`)?  Writing through it leaves lengths and fields as they are.
+fn isElementAddress(tree: *const Ast, t: Ast.TokenIndex, last: Ast.TokenIndex) bool {
+    var i = t + 1;
+    while (i + 2 <= last and tree.tokenTag(i) == .period and tree.tokenTag(i + 1) == .identifier) i += 2;
+    return i <= last and tree.tokenTag(i) == .l_bracket;
 }
 
 /// Last token of the statement introduced by the `defer` keyword at `kw`:
@@ -1310,6 +1452,7 @@ fn refineThrough(o: *Oracle, cond: Ast.Node.Index, truth: bool, st: *State) erro
         return refineThrough(o, d[1], truth, st);
     }
     try applyMutations(o, tree.firstToken(cond), tree.lastToken(cond), st);
+    try addElementAccess(o, cond, tree.lastToken(cond), st);
     var r: Refinement = .{};
     collectRefinement(o, cond, &r);
     if (truth) {
@@ -1326,7 +1469,10 @@ fn refineThrough(o: *Oracle, cond: Ast.Node.Index, truth: bool, st: *State) erro
 fn analyzeSwitch(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory}!Flow {
     const tree = o.tree;
     const sw = tree.fullSwitch(node) orelse return .{};
-    if (o.tokenInNode(sw.ast.condition)) return .{ .answer = o.answerAt(st) };
+    if (o.tokenInNode(sw.ast.condition)) {
+        const flow = try analyzeNode(o, sw.ast.condition, st);
+        return .{ .answer = flow.answer orelse o.answerAt(st) };
+    }
     const scrut = identName(tree, sw.ast.condition);
     // A labeled switch (`sw: switch (x) { … continue :sw y; }`) is a loop: an
     // arm is also entered from any other arm with its mutations applied, and
@@ -1339,7 +1485,7 @@ fn analyzeSwitch(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory
         var arm_st = try st.clone(o.gpa);
         defer arm_st.deinit(o.gpa);
         if (labeled) try dropLoopMutated(o, node, &arm_st);
-        try applyMutations(o, tree.firstToken(sw.ast.condition), tree.lastToken(sw.ast.condition), &arm_st);
+        try evaluateFirst(o, sw.ast.condition, &arm_st);
         if (scrut) |sn| {
             if (!labeled and sc.ast.values.len == 1) {
                 if (intLiteralVal(tree, sc.ast.values[0])) |k| {
@@ -1352,6 +1498,7 @@ fn analyzeSwitch(o: *Oracle, node: Ast.Node.Index, st: *State) error{OutOfMemory
     }
     // Use not in this switch: facts about anything an arm reassigns are
     // stale after it (same monotone `+=` exemption as for loops).
+    try addElementAccess(o, sw.ast.condition, tree.lastToken(sw.ast.condition), st);
     try dropLoopMutated(o, node, st);
     return .{};
 }
@@ -1362,6 +1509,12 @@ fn analyzeLoop(o: *Oracle, node: Ast.Node.Index, st: *State, kind: LoopKind) err
     const tree = o.tree;
     // Conservative: drop facts for anything mutated in the loop body (a use's
     // value could come from any iteration).  No fixpoint in v1.
+    // The condition or the inputs run before the loop is left or entered.
+    if (tree.fullWhile(node)) |w| {
+        try addElementAccess(o, w.ast.cond_expr, tree.lastToken(w.ast.cond_expr), st);
+    } else if (tree.fullFor(node)) |f| {
+        for (f.ast.inputs) |input| try addElementAccess(o, input, tree.lastToken(input), st);
+    }
     try dropLoopMutated(o, node, st);
     // A call anywhere in the loop (even after the use) runs before the next
     // pass: a call-writable target loses its fact on the back edge.
@@ -1550,10 +1703,13 @@ fn collectRefinement(o: *Oracle, cond: Ast.Node.Index, out: *Refinement) void {
         // idiom `while (j > i + 1) : (j -= 1) arr[j] = arr[j-1]` (i unsigned).
         if (cmp == .gt and operandProvablyNonneg(o, d[1])) setThenNonzero(out, lk);
         // `key > X + N` / `key >= X + N` with X provably >= 0: key >= N+1 / N.
-        if (!lk.is_container) {
-            if (nonnegPlusLiteral(o, d[1])) |n| {
-                const lb: u64 = if (cmp == .gt) n +| 1 else if (cmp == .ge) n else 0;
+        if (nonnegPlusLiteral(o, d[1])) |n| {
+            const lb: u64 = if (cmp == .gt) n +| 1 else if (cmp == .ge) n else 0;
+            if (!lk.is_container) {
                 setThenScalarMin(out, lk.key, lb);
+            } else if (lb > 0 and out.then_container == null) {
+                out.then_container = lk.key;
+                out.then_container_min = lb;
             }
         }
     } else if (rhs_key) |rk| {
@@ -1628,15 +1784,42 @@ const OperandKey = struct { key: []const u8, is_container: bool };
 ///   - a bare number literal (the AST represents `-5` as a negation node, so a
 ///     `.number_literal` is always non-negative);
 ///   - a `.len` field access (slice/array length is always >= 0);
+///   - a local or parameter written with an unsigned type (`n: usize`);
 ///   - an integer expression the type engine resolves to an UNSIGNED type.
 fn operandProvablyNonneg(o: *Oracle, node: Ast.Node.Index) bool {
     const tree = o.tree;
     if (tree.nodeTag(node) == .number_literal) return true;
     if (lenContainerPath(o, node) != null) return true;
+    if (identName(tree, node)) |name| if (declaredUnsigned(o, name)) return true;
     if (o.cache) |c| {
         if (c.intInfoOf(node)) |info| return !info.signed;
     }
     return false;
+}
+
+/// Is every `name: T` of the analyzed function, parameters included, an
+/// unsigned integer type (and is there one)?
+fn declaredUnsigned(o: *const Oracle, name: []const u8) bool {
+    const tree = o.tree;
+    const body = o.body_node orelse return false;
+    var t = tree.firstToken(body);
+    while (t > 0 and !(tree.tokenTag(t) == .keyword_fn and tree.tokenTag(t + 1) == .identifier)) t -= 1;
+    const last = tree.lastToken(body);
+    var found = false;
+    while (t + 2 <= last) : (t += 1) {
+        if (tree.tokenTag(t) != .identifier or tree.tokenTag(t + 1) != .colon or
+            !std.mem.eql(u8, tree.tokenSlice(t), name)) continue;
+        if (!isUnsignedTypeName(tree.tokenSlice(t + 2))) return false;
+        found = true;
+    }
+    return found;
+}
+
+fn isUnsignedTypeName(text: []const u8) bool {
+    if (std.mem.eql(u8, text, "usize")) return true;
+    if (text.len < 2 or text[0] != 'u') return false;
+    for (text[1..]) |c| if (!std.ascii.isDigit(c)) return false;
+    return true;
 }
 
 /// Record that `ok` is nonzero / non-empty in the THEN arm.
@@ -1651,6 +1834,8 @@ fn setThenNonzero(out: *Refinement, ok: OperandKey) void {
 fn operandKey(o: *Oracle, node: Ast.Node.Index) ?OperandKey {
     const tree = o.tree;
     if (identName(tree, node)) |name| return .{ .key = name, .is_container = false };
+    if (isFieldScalarQuery(o) and tree.nodeTag(node) == .field_access and
+        std.mem.eql(u8, nodeSrc(tree, node), o.target)) return .{ .key = o.target, .is_container = false };
     if (lenContainerPath(o, node)) |c| return .{ .key = c, .is_container = true };
     return null;
 }
@@ -1748,6 +1933,18 @@ fn dropLoopMutated(o: *Oracle, loop_node: Ast.Node.Index, st: *State) error{OutO
         if (tags[t + 1] != .plus_equal) st.forgetScalar(tree.tokenSlice(t));
     }
     try dropContainersMutatedInTokens(try o.scan(), first, last, st);
+    try dropFieldScalar(o, first, last, st);
+}
+
+fn isFieldScalarQuery(o: *const Oracle) bool {
+    return o.query == .nonzero_scalar and std.mem.indexOfScalar(u8, o.target, '.') != null;
+}
+
+/// Forget a field-path scalar that [first,last] may write.
+fn dropFieldScalar(o: *Oracle, first: Ast.TokenIndex, last: Ast.TokenIndex, st: *State) error{OutOfMemory}!void {
+    if (!isFieldScalarQuery(o) or !st.scalars.contains(o.target)) return;
+    if (returnedCallIn(o.tree, first, last + 1) or try mutationIn(try o.scan(), first, last, o.target) != .none)
+        st.forgetScalar(o.target);
 }
 
 /// What a token range can do to the length of a container.
@@ -1822,6 +2019,8 @@ pub const FlowIndex = struct {
         body_end: Ast.TokenIndex = 0,
         /// For a block that ends in `continue`, the loop it continues.
         loop: u32 = none,
+        /// The node, for a `conditional` or `branching` span.
+        node: Ast.Node.Index = .root,
 
         fn contains(self: Span, t: Ast.TokenIndex) bool {
             return t >= self.first and t <= self.last;
@@ -1863,6 +2062,10 @@ pub const FlowIndex = struct {
     loops: Layer = .{},
     /// Blocks that end in a `continue` of a loop.
     continuing: Layer = .{},
+    /// Parts of a statement that need not run when it does.
+    conditional: Layer = .{},
+    /// Nodes that change what is known inside an expression.
+    branching: Layer = .{},
     /// Filled on demand by `isFixedArray`.
     arrays: *ArrayCache,
 
@@ -1871,6 +2074,8 @@ pub const FlowIndex = struct {
         self.defers.deinit(gpa);
         self.loops.deinit(gpa);
         self.continuing.deinit(gpa);
+        self.conditional.deinit(gpa);
+        self.branching.deinit(gpa);
         self.arrays.arena.deinit();
         gpa.destroy(self.arrays);
     }
@@ -1894,7 +2099,10 @@ pub const FlowIndex = struct {
                 .block, .block_semicolon, .block_two, .block_two_semicolon => try out.addBlock(gpa, tree, node),
                 else => {},
             }
+            try out.addBranches(gpa, tree, node);
         }
+        try out.conditional.paint(gpa, tree.tokens.len);
+        try out.branching.paint(gpa, tree.tokens.len);
         try out.leaving.paint(gpa, tree.tokens.len);
         try out.defers.paint(gpa, tree.tokens.len);
         try out.loops.paint(gpa, tree.tokens.len);
@@ -1906,6 +2114,55 @@ pub const FlowIndex = struct {
     fn spanOf(tree: *const Ast, node: Ast.Node.Index) Span {
         const first = tree.firstToken(node);
         return .{ .first = first, .last = tree.lastToken(node), .from = first };
+    }
+
+    fn addBranches(self: *FlowIndex, gpa: std.mem.Allocator, tree: *const Ast, node: Ast.Node.Index) !void {
+        switch (tree.nodeTag(node)) {
+            .bool_and, .bool_or => {
+                try addSpan(&self.conditional, gpa, tree, tree.nodeData(node).node_and_node[1]);
+                try addSpan(&self.branching, gpa, tree, node);
+            },
+            .@"orelse", .@"catch" => {
+                const rhs = tree.nodeData(node).node_and_node[1];
+                try addSpan(&self.conditional, gpa, tree, rhs);
+                try addSpan(&self.branching, gpa, tree, rhs);
+            },
+            .@"if", .if_simple => {
+                const full = tree.fullIf(node).?;
+                try addSpan(&self.conditional, gpa, tree, full.ast.then_expr);
+                if (full.ast.else_expr.unwrap()) |e| try addSpan(&self.conditional, gpa, tree, e);
+                try addSpan(&self.branching, gpa, tree, node);
+            },
+            .@"switch", .switch_comma => {
+                for (tree.fullSwitch(node).?.ast.cases) |case| try addSpan(&self.conditional, gpa, tree, case);
+                try addSpan(&self.branching, gpa, tree, node);
+            },
+            .@"while", .while_simple, .while_cont => {
+                const full = tree.fullWhile(node).?;
+                try addSpan(&self.conditional, gpa, tree, full.ast.then_expr);
+                if (full.ast.cont_expr.unwrap()) |e| try addSpan(&self.conditional, gpa, tree, e);
+                if (full.ast.else_expr.unwrap()) |e| try addSpan(&self.conditional, gpa, tree, e);
+                try addSpan(&self.branching, gpa, tree, node);
+            },
+            .@"for", .for_simple => {
+                const full = tree.fullFor(node).?;
+                try addSpan(&self.conditional, gpa, tree, full.ast.then_expr);
+                if (full.ast.else_expr.unwrap()) |e| try addSpan(&self.conditional, gpa, tree, e);
+                try addSpan(&self.branching, gpa, tree, node);
+            },
+            .block, .block_semicolon, .block_two, .block_two_semicolon => {
+                try addSpan(&self.conditional, gpa, tree, node);
+                try addSpan(&self.branching, gpa, tree, node);
+            },
+            .@"defer", .@"errdefer", .fn_decl => try addSpan(&self.conditional, gpa, tree, node),
+            else => {},
+        }
+    }
+
+    fn addSpan(layer: *Layer, gpa: std.mem.Allocator, tree: *const Ast, node: Ast.Node.Index) !void {
+        var span = spanOf(tree, node);
+        span.node = node;
+        try layer.spans.append(gpa, span);
     }
 
     fn addBlock(self: *FlowIndex, gpa: std.mem.Allocator, tree: *const Ast, node: Ast.Node.Index) !void {
@@ -2448,6 +2705,7 @@ fn mutationAt(tree: *const Ast, t: Ast.TokenIndex, after: Ast.TokenIndex, last: 
 /// Apply [first,last] to the container facts.  Removing elements lowers a
 /// proven minimum length; every other mutation drops the fact.
 fn applyMutations(o: *Oracle, first: Ast.TokenIndex, last: Ast.TokenIndex, st: *State) error{OutOfMemory}!void {
+    try dropFieldScalar(o, first, last, st);
     if (st.containers.keys.items.len == 0 and st.aliases.items.len == 0) return;
     const scan = try o.scan();
     var i: usize = 0;
