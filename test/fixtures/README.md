@@ -75,11 +75,17 @@ lines each).  To replay any of them against zbc:
 ```bash
 REPO=oven-sh/bun
 PR=29422
-BASE=$(gh pr view "$PR" --repo "$REPO" --json baseRefOid -q .baseRefOid)
+MERGE=$(gh pr view "$PR" --repo "$REPO" --json mergeCommit -q .mergeCommit.oid)
+BASE=$(gh api "repos/$REPO/commits/$MERGE" -q '.parents[0].sha')
 FILE=src/http/Decompressor.zig    # adjust per PR
 curl -sL "https://raw.githubusercontent.com/$REPO/$BASE/$FILE" -o /tmp/buggy.zig
 ./zig-out/bin/zbc /tmp/buggy.zig
 ```
+
+`BASE` is the first parent of the merge commit, the tree just before the
+PR landed. The exception is a rebase-merged PR of several commits: there
+the first parent of `MERGE` is the PR's previous commit, so go back one
+parent per commit in the PR.
 
 Each commit message documents the file paths PR-by-PR.
 

@@ -17,8 +17,8 @@ Known limits, all tracked in the open:
 
 - Rules miss bugs. On zbc's own labeled fixtures, recall is 97.3%
   (71 of 73) and precision 100% (no false positives); these are the
-  cases the rules were written for. On the pinned 37-file external
-  sample, zbc found 19 of 31 labeled bugs (61.3% recall). Only labeled
+  cases the rules were written for. On the pinned 60-file external
+  sample, zbc found 23 of 44 labeled bugs (52.3% recall). Only labeled
   lines in those files are scored, so the sample says nothing about
   precision on real code, and it is too small and too skewed to infer
   overall accuracy. The two fixture
