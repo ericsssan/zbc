@@ -53,6 +53,30 @@ a later subscript inside its target body.
 
 An empty-body `if (n == 0) {}` is not a guard.
 
+An `and`/`or` guard counts where it decides whether the subscript runs
+(`n > 0 and buf[n - 1]`, `n == 0 or buf[n - 1]`), not from one side of a
+larger condition (`(q and n > 0) or buf[n - 1]`), and only for the same
+variable or container.  A comparison with another value (`end > start and
+buf[end - 1]`) counts when that value is known not to be negative: a literal,
+a `.len`, a local or parameter written with an unsigned type, or a type zbc can
+resolve.  `end != start` does not count.
+
+Evaluating `c[0]` shows that `c` is not empty, so it counts for `c.len - 1` on
+the paths that evaluate it:
+
+```zig
+_ = s.items[0];
+_ = s.items[s.items.len - 1]; // silent
+
+if (verbose) log(s.items[0]);
+_ = s.items[s.items.len - 1]; // fires
+```
+
+It does not count from an `if` arm, a `switch` prong, a loop body, a `defer`,
+or the right side of `and`, `or`, `orelse` or `catch` once that part is over.
+It does not look at the type of `c`, so it also silences sentinel-terminated
+slices, where `c[0]` is valid at length zero.
+
 A guard on `c.len` does not survive a shrink of `c`:
 
 ```zig
@@ -114,10 +138,10 @@ Reported although safe:
 - a fixed array is passed by `&` and its declaration is not recognised: an
   alias (`const Buf = [4]u8;`), a struct from another file, a field of a field.
 
-After a shrink, guards and asserts that the value-range oracle follows, a
-new `c.len += 1`, an element access in the previous statement, and an `and`
-guard or `c[0]` written after the shrink count.  The other looser heuristics
-do not, so a guard the oracle cannot follow no longer counts.
+After a shrink, guards, asserts and `c[0]` accesses that the value-range
+oracle follows, a new `c.len += 1` and an element access in the previous
+statement count.  The other looser heuristics do not, so a guard the oracle
+cannot follow no longer counts.
 
 A `const N = 64;` (any positive integer literal) in a container around the
 subscript makes `N - 1` safe.
@@ -146,10 +170,6 @@ must be visible and have no sentinel (`c[0]` is valid on an empty `[:0]u8`).
 Neither statement may contain a call, a builtin that writes memory (such as
 `@atomicRmw` or `@memset`), `asm`, a block, a loop or `defer`.  `assert(` and
 other builtins do not count as calls.
-
-Separately, an older and looser heuristic silences `c.len - 1` when `c[0]`
-appears shortly before it, whatever the type of `c`, so it also silences
-sentinel-terminated slices, which can be empty there.
 
 A write inside `defer` or `errdefer` runs later, so it drops no early-return
 guard before it has run (the `assert` guard still counts a deferred assignment

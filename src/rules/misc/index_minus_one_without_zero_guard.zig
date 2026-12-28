@@ -21,16 +21,12 @@
 //! Suppression:
 //!
 //!   The value-range oracle (`flow/value_range.zig`, which documents its facts)
-//!   answers for guards, asserts and container constants.  The token checks
-//!   below run alongside it.
+//!   answers for guards, asserts, container constants and element accesses,
+//!   following the control flow.  The token checks below run alongside it.
 //!
-//!   1. Same-expression `and`-guard (window 15): `GUARD_IDENT (> N | >= N | !=) 0
-//!      keyword_and` immediately before the array identifier.
-//!      Covers `x > 0`, `x >= 1`, `x > 1`, `x != 0` and buf[x - 1]`.
-//!
-//!      Also handles `or`-short-circuit: `GUARD_IDENT (== 0 | < N) keyword_or`
-//!      where `== 0` short-circuits leaving IDENT ≠ 0, and `< N` (N≥1) short-
-//!      circuits leaving IDENT ≥ N ≥ 1.  Covers `len < 2 or arr[len - 1]`.
+//!   1. `and`/`or` guards (`x > 0 and buf[x - 1]`, `x == 0 or buf[x - 1]`) and
+//!      `c[0]` accesses (`_ = c[0]; c[c.len - 1]`) are left to the oracle: each
+//!      counts only where every path to the subscript evaluates it.
 //!
 //!   2. If/for/while-body guard (AST pre-pass, `collectGuardedRanges`):
 //!      Scans `if_simple`/`if` nodes via `tree.fullIf`:
@@ -72,15 +68,11 @@
 //!      statement can write `c` first (`collectAfterElementAccess`).
 //!      Covers the last-element read in a swap-remove.
 //!
-//!   7. Zero access (window 40): `IDENT [ 0 ]` before the subscript.  It does
-//!      not look at the type, so it also silences sentinel-terminated slices.
+//!   Checks 2-5 do not follow a shrink.  When `c` in `c[c.len - 1]` may have
+//!   shrunk before the subscript (`value_range.Shrinks`), only the oracle and
+//!   the previous-statement checks (6, 7) can suppress.
 //!
-//!   Checks 1-7 do not follow a shrink.  When `c` in `c[c.len - 1]` may have
-//!   shrunk before the subscript (`value_range.Shrinks`), only the
-//!   oracle, an `and` guard or `[0]` access after the last shrink, and the
-//!   previous-statement checks (6, 8) can suppress.
-//!
-//!   8. Length growth: the previous statement is `c.len += N`, N a positive
+//!   7. Length growth: the previous statement is `c.len += N`, N a positive
 //!      integer literal (`+=` cannot wrap), and this one has no call, block,
 //!      loop, `defer`, `errdefer` or `asm` (`collectAfterLengthGrowth`).
 
@@ -551,8 +543,6 @@ fn checkBody(
             if (ident_nodes.get(t + 1)) |opnode| {
                 if (cache.comptimeIntValueOf(opnode) != null) continue;
             }
-            if (hasAndGuard(tags, tree, 0, t, &.{idx_name})) continue;
-            if (hasOrGuard(tags, tree, first, last, t, &.{idx_name})) continue;
             if (isInGuardedRange(guarded.items, t, &.{idx_name})) continue;
             if (hasAssertGuard(tags, tree, first, t, &.{idx_name})) continue;
             if (hasEarlyReturnGuard(tags, tree, cache, first, last, t, &.{idx_name})) continue;
@@ -591,26 +581,28 @@ fn checkBody(
             // `constants.X` is a comptime namespace in Zig; subscripts are safe.
             if (std.mem.eql(u8, outer_name, "constants")) continue;
             if (std.mem.eql(u8, idx_name, "len")) {
-                if (try shrinks.lastBefore(outer_name, t)) |shrink| {
-                    const names = [_][]const u8{ outer_name, idx_name };
-                    if (provenAfterShrink(gpa, tree, body, cache, outer_name, &names, shrink, t)) continue;
+                if (try shrinks.lastBefore(outer_name, t) != null) {
+                    if (value_range.provesNonemptyCountingAccess(gpa, tree, body, outer_name, t, cache)) continue;
                     try report(gpa, problems, tree, t, idx_name);
                     continue;
                 }
             }
-            if (hasAndGuard(tags, tree, 0, t, &.{ outer_name, idx_name })) continue;
-            if (hasOrGuard(tags, tree, first, last, t, &.{ outer_name, idx_name })) continue;
             if (isInGuardedRange(guarded.items, t, &.{ outer_name, idx_name })) continue;
             if (hasAssertGuard(tags, tree, first, t, &.{ outer_name, idx_name })) continue;
             if (hasEarlyReturnGuard(tags, tree, cache, first, last, t, &.{ outer_name, idx_name })) continue;
-            if (hasZeroAccessGuard(tags, tree, 0, t, &.{ outer_name, idx_name })) continue;
             if (hasIncrementGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
             if (hasInitToOneGuard(tags, tree, first, t, &.{ outer_name, idx_name })) continue;
             if (hasPriorArithmeticGuard(tags, tree, t, &.{ outer_name, idx_name })) continue;
             // Value-range oracle: when the index is `outer.len`, a dominating
             // proof that `outer` is non-empty makes `outer.len - 1` safe.
-            if (std.mem.eql(u8, idx_name, "len") and
-                value_range.provesNonempty(gpa, tree, body, outer_name, t, cache)) continue;
+            // Any other field is a scalar, asked about by its path.
+            if (std.mem.eql(u8, idx_name, "len")) {
+                if (value_range.provesNonemptyCountingAccess(gpa, tree, body, outer_name, t, cache)) continue;
+            } else {
+                const starts = tree.tokens.items(.start);
+                const field_path = tree.source[starts[t + 1] .. starts[t + 3] + idx_name.len];
+                if (value_range.provesNonzero(gpa, tree, body, field_path, t, cache)) continue;
+            }
             try report(gpa, problems, tree, t, idx_name);
             continue;
         }
@@ -645,46 +637,21 @@ fn checkBody(
             // oracle's source-substring keys).
             const starts = tree.tokens.items(.start);
             const path = tree.source[starts[t + 1] .. starts[t + 3] + tree.tokenSlice(t + 3).len];
-            if (try shrinks.lastBefore(path, t)) |shrink| {
-                const names = [_][]const u8{ recv_name, field_name, "len" };
-                if (provenAfterShrink(gpa, tree, body, cache, path, &names, shrink, t)) continue;
+            if (try shrinks.lastBefore(path, t) != null) {
+                if (value_range.provesNonemptyCountingAccess(gpa, tree, body, path, t, cache)) continue;
                 try reportC(gpa, problems, tree, t, recv_name, field_name);
                 continue;
             }
-            if (hasAndGuard(tags, tree, 0, t, &.{ recv_name, field_name, "len" })) continue;
-            if (hasOrGuard(tags, tree, first, last, t, &.{ recv_name, field_name, "len" })) continue;
             if (isInGuardedRange(guarded.items, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasAssertGuard(tags, tree, first, t, &.{ recv_name, field_name, "len" })) continue;
             if (hasEarlyReturnGuard(tags, tree, cache, first, last, t, &.{ recv_name, field_name, "len" })) continue;
-            if (hasZeroAccessGuard(tags, tree, 0, t, &.{ recv_name, field_name })) continue;
             // Value-range oracle: index is `recv.field.len`; a dominating proof
             // that container `recv.field` is non-empty makes `…len - 1` safe.
-            if (value_range.provesNonempty(gpa, tree, body, path, t, cache)) continue;
+            if (value_range.provesNonemptyCountingAccess(gpa, tree, body, path, t, cache)) continue;
             try reportC(gpa, problems, tree, t, recv_name, field_name);
             continue;
         }
     }
-}
-
-/// May `path.len - 1` at `t` be cleared, when `path` may have shrunk at
-/// `shrink`?  Only by the value-range oracle, which follows the shrink, or by
-/// an `and` guard or `[0]` access written after it.
-fn provenAfterShrink(
-    gpa: std.mem.Allocator,
-    tree: *const Ast,
-    body: Ast.Node.Index,
-    cache: *file_cache_mod.FileCache,
-    path: []const u8,
-    names: []const []const u8,
-    shrink: Ast.TokenIndex,
-    t: Ast.TokenIndex,
-) bool {
-    const tags = tree.tokens.items(.tag);
-    // The guards take `[0]` accesses and `and`s from the last few dozen
-    // tokens: hide the ones up to the shrink.
-    if (hasAndGuard(tags, tree, shrink + 3, t, names)) return true;
-    if (hasZeroAccessGuard(tags, tree, shrink, t, names)) return true;
-    return value_range.provesNonempty(gpa, tree, body, path, t, cache);
 }
 
 /// True when `keyword_comptime` appears within 5 tokens before `[`.
@@ -749,131 +716,6 @@ fn isPositiveGuardTriple(
             tags[cmp_tok] == .bang_equal;
     }
     return false;
-}
-
-/// Returns true when a same-expression `and`-guard for one of `guard_names` is
-/// present in the 15 tokens immediately before the `[` at position `t`.
-///
-/// Matched token pattern (reading backward from `t`):
-///   ... GUARD_IDENT (> | >= | !=) VALUE keyword_and ARRAY_IDENT [t]
-///
-/// VALUE is a decimal integer: `> N` (any N≥0) or `>= N` (N≥1) or `!= 0`.
-/// Covers `x > 0 and buf[x - 1]`, `x >= 1 and buf[x - 1]`, `x > 1 and buf[x - 1]`.
-fn hasAndGuard(
-    tags: []const std.zig.Token.Tag,
-    tree: *const Ast,
-    floor: Ast.TokenIndex,
-    t: Ast.TokenIndex,
-    guard_names: []const []const u8,
-) bool {
-    if (t < 5) return false;
-    // Window 30: large enough for compound OR conditions like
-    // `while (end > 0 and (arr[end-1] == x or arr[end-1] == y or arr[end-1] == z))`
-    // where late subscripts are ~25+ tokens from the `and`.
-    const window: u32 = 30;
-    const start: Ast.TokenIndex = @max(if (t >= window) t - window else 0, floor);
-    var k: Ast.TokenIndex = t;
-    while (k > start) {
-        k -= 1;
-        if (tags[k] != .keyword_and) continue;
-        if (k < 3) continue;
-        if (!andReachesSubscript(tags, k, t)) continue;
-        // Standard 3-token guard: GUARD_IDENT cmp VALUE
-        if (isPositiveGuardTriple(tags, tree, k - 3, k - 2, k - 1)) {
-            const guard_id = tree.tokenSlice(k - 3);
-            for (guard_names) |gn| {
-                if (std.mem.eql(u8, guard_id, gn)) return true;
-            }
-        }
-        // Extended: `GUARD >= IDENT + N keyword_and` (N ≥ 1).
-        // Since IDENT is unsigned (≥ 0) and N ≥ 1, GUARD ≥ IDENT + N ≥ 1.
-        // Token layout: GUARD(k-5) >=(k-4) IDENT(k-3) +(k-2) N(k-1) and(k).
-        if (k >= 5 and
-            tags[k - 5] == .identifier and
-            tags[k - 4] == .angle_bracket_right_equal and
-            tags[k - 3] == .identifier and
-            tags[k - 2] == .plus and
-            tags[k - 1] == .number_literal)
-        {
-            const n_val = std.fmt.parseUnsigned(u64, tree.tokenSlice(k - 1), 0) catch 0;
-            if (n_val >= 1) {
-                const guard_id2 = tree.tokenSlice(k - 5);
-                for (guard_names) |gn| {
-                    if (std.mem.eql(u8, guard_id2, gn)) return true;
-                }
-            }
-        }
-    }
-    return false;
-}
-
-/// Returns true when a same-expression `or`-guard for one of `guard_names` is
-/// present in the 15 tokens immediately before the `[` at position `t`.
-///
-/// Two matched patterns (reading backward from `t`):
-///   ... GUARD_IDENT == 0 keyword_or ARRAY_IDENT [t]
-///       (i == 0 disjunct short-circuits; subscript only evaluates when i != 0)
-///   ... GUARD_IDENT < N keyword_or ARRAY_IDENT [t]  (N ≥ 1)
-///       (len < 2 disjunct short-circuits; subscript only evaluates when len ≥ N ≥ 1)
-fn hasOrGuard(
-    tags: []const std.zig.Token.Tag,
-    tree: *const Ast,
-    body_first: Ast.TokenIndex,
-    body_last: Ast.TokenIndex,
-    t: Ast.TokenIndex,
-    guard_names: []const []const u8,
-) bool {
-    if (t < 5) return false;
-    const window: u32 = 15;
-    const start: Ast.TokenIndex = if (t >= window) t - window else 0;
-    var k: Ast.TokenIndex = t;
-    while (k > start) {
-        k -= 1;
-        if (tags[k] != .keyword_or) continue;
-        if (k < 3) continue;
-        if (tags[k - 1] != .number_literal) continue;
-        const val = tree.tokenSlice(k - 1);
-        const cmp = tags[k - 2];
-        // IDENT == 0 or: subscript guarded because evaluated only when IDENT != 0
-        // IDENT < N or (N≥1): subscript guarded because evaluated only when IDENT ≥ N ≥ 1
-        const is_guard = (cmp == .equal_equal and std.mem.eql(u8, val, "0")) or
-            (cmp == .angle_bracket_left and isPositiveLiteral(val));
-        if (!is_guard) continue;
-        if (tags[k - 3] != .identifier) continue;
-        const guard_id = tree.tokenSlice(k - 3);
-        for (guard_names) |gn| {
-            if (!std.mem.eql(u8, guard_id, gn)) continue;
-            // A call after the `or` (`gn == 0 or bump()`) may write a
-            // call-writable root (global, field path, address-taken local).
-            const dotted = guard_names.len > 1;
-            if ((dotted or !value_range.nameIsFnLocal(tree, body_first, body_last, guard_names[0])) and
-                value_range.callInTokens(tree, k, t)) return false;
-            return true;
-        }
-    }
-    return false;
-}
-
-/// Is the subscript at `t` in the right operand of the `and` at `k`?  The
-/// scan from `k` to `t` must not close the `and`'s group (`(q or (n > 0 and q)) ... buf[n - 1]`),
-/// end the statement, or pass an `or` at the `and`'s level
-/// (`n > 0 and q or buf[n - 1]` parses as `(n > 0 and q) or buf[n - 1]`).
-fn andReachesSubscript(tags: []const std.zig.Token.Tag, k: Ast.TokenIndex, t: Ast.TokenIndex) bool {
-    var depth: u32 = 0;
-    var i = k + 1;
-    while (i < t) : (i += 1) {
-        switch (tags[i]) {
-            .l_paren, .l_bracket, .l_brace => depth += 1,
-            .r_paren, .r_bracket, .r_brace => {
-                if (depth == 0) return false;
-                depth -= 1;
-            },
-            .semicolon => return false,
-            .keyword_or, .comma => if (depth == 0) return false,
-            else => {},
-        }
-    }
-    return true;
 }
 
 /// One entry from the AST pre-pass: guard identifiers + the EXACT token range
@@ -2257,36 +2099,6 @@ fn exitTargetContainsUse(tree: *const Ast, exit: Ast.TokenIndex, use: Ast.TokenI
         target_end = last;
     }
     return use <= target_end;
-}
-
-/// True when `IDENT [ 0 ]` appears within 40 tokens before `t` and IDENT
-/// matches one of `guard_names`.  Accessing index 0 of a slice/array asserts
-/// it is non-empty, so `slice[slice.len - 1]` later in the same expression
-/// or statement is safe.
-fn hasZeroAccessGuard(
-    tags: []const std.zig.Token.Tag,
-    tree: *const Ast,
-    floor: Ast.TokenIndex,
-    t: Ast.TokenIndex,
-    guard_names: []const []const u8,
-) bool {
-    if (t < 4) return false;
-    const window: u32 = 40;
-    const start: Ast.TokenIndex = @max(if (t >= window) t - window else 0, floor);
-    var k: Ast.TokenIndex = t;
-    while (k > start) {
-        k -= 1;
-        if (tags[k] != .identifier) continue;
-        if (k + 3 >= t) continue;
-        if (tags[k + 1] != .l_bracket) continue;
-        if (tags[k + 2] != .number_literal or !std.mem.eql(u8, tree.tokenSlice(k + 2), "0")) continue;
-        if (tags[k + 3] != .r_bracket) continue;
-        const id = tree.tokenSlice(k);
-        for (guard_names) |gn| {
-            if (std.mem.eql(u8, id, gn)) return true;
-        }
-    }
-    return false;
 }
 
 /// True when `IDENT += 1` appears within 35 tokens before `t`.  After
@@ -5301,4 +5113,116 @@ test "index-minus-one-without-zero-guard: a deferred overwrite in a continued la
     // The switch does not continue itself.
     try expectDeferred(false, guard ++ sw ++ prong ++ end);
     try expectDeferred(false, guard ++ "out: while (k > 0) {\n}\n" ++ sw ++ prong ++ "break :sw;\n" ++ end);
+}
+
+test "index-minus-one-without-zero-guard: a `[0]` that need not run is no proof" {
+    const last = "return s.items[s.items.len - 1];";
+    const bodies = [_][]const u8{
+        "if (k == 0) log(s.items[0]);\n",
+        "if (k == 0) {\nlog(s.items[0]);\n}\n",
+        "if (k == 0) {} else log(s.items[0]);\n",
+        "switch (k) {\n0 => log(s.items[0]),\nelse => {},\n}\n",
+        "while (next()) log(s.items[0]);\n",
+        "for (0..k) |_| {\nlog(s.items[0]);\n}\n",
+        "defer log(s.items[0]);\n",
+        "_ = k == 0 and s.items[0] == 1;\n",
+        "_ = k == 0 or s.items[0] == 1;\n",
+        "_ = next() orelse s.items[0];\n",
+        "_ = f() catch s.items[0];\n",
+        "const v = if (k == 0) s.items[0] else 0;\n_ = v;\n",
+        "const v = blk: {\nif (k == 0) break :blk 0;\nbreak :blk s.items[0];\n};\n_ = v;\n",
+        // Another container, or one that only ends in the same name.
+        "log(other.items[0]);\n",
+        "log(items[0]);\n",
+    };
+    for (bodies) |body| {
+        inline for (.{ "", "if (s.items.len == 0) return 0;\n_ = s.pop();\n" }) |removal| {
+            const source = try std.mem.concatWithSentinel(std.testing.allocator, u8, &.{
+                "fn f(s: *List, k: u8) !u8 {\n", removal, body, last, "\n}\n",
+            }, 0);
+            defer std.testing.allocator.free(source);
+            var problems = try testing.runRule(std.testing.allocator, check, source);
+            defer testing.freeProblems(std.testing.allocator, &problems);
+            std.testing.expectEqual(1, problems.items.len) catch |e| {
+                std.debug.print("{s}\n", .{source});
+                return e;
+            };
+        }
+    }
+    // A removal written later in the loop.
+    try expectLast(true, "while (next()) {\nif (k == 0) log(s.items[0]);\n_ = s.items[s.items.len - 1];\n_ = s.pop();\n}");
+}
+
+test "index-minus-one-without-zero-guard: a `[0]` that has run stays proof" {
+    const last = "return s.items[s.items.len - 1];";
+    const bodies = .{
+        "log(s.items[0]);\n",
+        "const v = s.items[0];\n_ = v;\n",
+        "s.items[0] = 1;\n",
+        "if (s.items[0] == 1) log(1);\n",
+        "if (s.items[0] == 1 and k == 0) log(1);\n",
+        "switch (s.items[0]) {\nelse => {},\n}\n",
+        "for (s.items[0..k]) |_| {}\nlog(s.items[0]);\n",
+        "while (s.items[0] == k) break;\n",
+        "{\nlog(s.items[0]);\n}\n",
+        "if (k == 0) log(s.items[0]) else log(s.items[0]);\n",
+        "assert(s.items[0] == 1);\n",
+        "_ = s.pop();\nlog(s.items[0]);\n",
+        "_ = s.pop().? + s.items[0];\n",
+    };
+    inline for (bodies) |body| try expectLast(false, "const assert = std.debug.assert;\n" ++ body ++ last);
+    // In the same expression.
+    try expectLast(false, "return s.items[0] + s.items[s.items.len - 1];");
+    try expectLast(false, "return f(s.items[0], s.items[s.items.len - 1]);");
+    try expectLast(false, "s.items[0] = s.items[s.items.len - 1];");
+    try expectLast(false, "return @intFromBool(s.items[0] == 1 and s.items[s.items.len - 1] == 2);");
+    try expectLast(false, "if (k == 0) return s.items[0] + s.items[s.items.len - 1];");
+    try expectLast(false, "return f() orelse s.items[0] + s.items[s.items.len - 1];");
+    // Removed again before the use.
+    try expectLast(true, "_ = s.items[0] + s.pop().?;\n" ++ last);
+    try expectLast(true, "s.items[0] = s.pop().?;\n" ++ last);
+    try expectLast(true, "return s.items[0] + s.pop().? + s.items[s.items.len - 1];");
+}
+
+test "index-minus-one-without-zero-guard: an `and`/`or` guard must be on every path" {
+    const use = "s.items[s.items.len - 1] == 1";
+    try expectLast(true, "return (k == 0 and s.items.len > 0) or " ++ use ++ ";");
+    try expectLast(true, "return (k == 0 and s.items.len == 0) or " ++ use ++ ";");
+    try expectLast(true, "return if (k == 0) s.items.len > 0 and k == 1 else " ++ use ++ ";");
+    try expectLast(true, "return other.items.len > 0 and " ++ use ++ ";");
+    try expectLast(true, "return other.items.len == 0 or " ++ use ++ ";");
+    try expectLast(true, "return s.items.len >= other.items.len and " ++ use ++ ";");
+    inline for (.{ "s.items.len > 0 and " ++ use, "s.items.len == 0 or " ++ use }) |guarded| {
+        try expectLast(false, "return " ++ guarded ++ ";");
+        try expectLast(false, "return f(k, " ++ guarded ++ ");");
+        try expectLast(false, "const v = f(" ++ guarded ++ ");\n_ = v;");
+        try expectLast(false, "return (" ++ guarded ++ ");");
+        try expectLast(false, "return .{ .found = " ++ guarded ++ " };");
+        try expectLast(false, "return blk: {\nbreak :blk " ++ guarded ++ ";\n};");
+        try expectLast(false, "return f() orelse (" ++ guarded ++ ");");
+        try expectLast(false, "switch (f(" ++ guarded ++ ")) {\nelse => {},\n}");
+    }
+    try expectLast(false, "return s.items.len >= other.items.len + 1 and " ++ use ++ ";");
+    try expectLast(false, "return f(if (s.items.len > 0) " ++ use ++ " else false);");
+    // A capture is a local, whatever is called around the subscript.
+    try testing.expectNoFire(check,
+        \\fn f(src: []const u8) void {
+        \\    while (next(src)) |found| {
+        \\        if (found > 0 and isWord(src[found - 1])) continue;
+        \\    }
+        \\}
+    );
+}
+
+test "index-minus-one-without-zero-guard: an `and`/`or` guard on a field" {
+    const use = "buf[s.n - 1] == 1";
+    try expectLast(false, "return s.n > 0 and " ++ use ++ ";");
+    try expectLast(false, "return s.n == 0 or " ++ use ++ ";");
+    try expectLast(false, "return f(s.n != 0 and " ++ use ++ ");");
+    try expectLast(false, "while (s.n > 0 and " ++ use ++ ") s.n -= 1;");
+    try expectLast(true, "return other.n > 0 and " ++ use ++ ";");
+    try expectLast(true, "return (k == 0 and s.n > 0) or " ++ use ++ ";");
+    try expectLast(true, "return s.n > 0 and f() and " ++ use ++ ";");
+    try expectLast(true, "return s.n > 0 and s.take() and " ++ use ++ ";");
+    try expectLast(false, "return s.n > 0 and check(buf[s.n - 1]);");
 }
