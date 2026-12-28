@@ -1343,9 +1343,17 @@ fn nameEscapesInBody(o: *Oracle, name: []const u8) bool {
         }
         if (tag != .identifier or !std.mem.eql(u8, tree.tokenSlice(i), root)) continue;
         if (defer_depth_end != null) return true;
-        if (addressTakenAt(tree.tokens.items(.tag), first, i)) return true;
+        if (addressTakenAt(tree.tokens.items(.tag), first, i) and !isElementAddress(tree, i, last)) return true;
     }
     return false;
+}
+
+/// Is the `&` before the name at `t` applied to an element (`&s[0]`,
+/// `&self.items[i]`)?  Writing through it leaves lengths and fields as they are.
+fn isElementAddress(tree: *const Ast, t: Ast.TokenIndex, last: Ast.TokenIndex) bool {
+    var i = t + 1;
+    while (i + 2 <= last and tree.tokenTag(i) == .period and tree.tokenTag(i + 1) == .identifier) i += 2;
+    return i <= last and tree.tokenTag(i) == .l_bracket;
 }
 
 /// Last token of the statement introduced by the `defer` keyword at `kw`:

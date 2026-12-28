@@ -5226,3 +5226,24 @@ test "index-minus-one-without-zero-guard: an `and`/`or` guard on a field" {
     try expectLast(true, "return s.n > 0 and s.take() and " ++ use ++ ";");
     try expectLast(false, "return s.n > 0 and check(buf[s.n - 1]);");
 }
+
+test "index-minus-one-without-zero-guard: an element's address does not undo an assert" {
+    try testing.expectNoFire(check,
+        \\const std = @import("std");
+        \\const assert = std.debug.assert;
+        \\fn peek(slice: []u8, first: bool) *u8 {
+        \\    assert(slice.len > 0);
+        \\    return if (first) &slice[0] else &slice[slice.len - 1];
+        \\}
+    );
+    try testing.expectFires(check, R,
+        \\const std = @import("std");
+        \\const assert = std.debug.assert;
+        \\fn peek(list: []u8) u8 {
+        \\    var s = list;
+        \\    assert(s.len > 0);
+        \\    drain(&s);
+        \\    return s[s.len - 1];
+        \\}
+    );
+}
