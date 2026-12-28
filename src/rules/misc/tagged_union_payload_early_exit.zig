@@ -174,6 +174,7 @@ fn frameLocalUnobservedOnExit(
                 // A period before the name makes it a field in another chain (#83).
                 if (t > 0 and tags[t - 1] == .period) continue;
                 if (!std.mem.eql(u8, tree.tokenSlice(t), name)) continue;
+                if (directOptionalPayloadMayBorrow(tree, cache, t, decl + 1, last)) return false;
                 const receiver = groupedIdentifierSpan(tree, t, last);
                 if (chainMayBorrowReceiver(tree, cache, receiver.first, receiver.last + 1, last)) return false;
             },
@@ -214,6 +215,46 @@ fn isAddressOf(tree: *const Ast, token: Ast.TokenIndex) bool {
     return false;
 }
 
+/// Match `local.payload.?.method()` on a resolved local value. Only the
+/// pointer-receiver call on its inline optional payload can borrow the local.
+fn directOptionalPayloadMayBorrow(
+    tree: *const Ast,
+    cache: *const file_cache_mod.FileCache,
+    root: Ast.TokenIndex,
+    decl: Ast.TokenIndex,
+    last: Ast.TokenIndex,
+) bool {
+    const tags = tree.tokens.items(.tag);
+    const suffix = [_]std.zig.Token.Tag{ .period, .identifier, .period, .question_mark, .period, .identifier, .l_paren };
+    if (last - root < suffix.len or !std.mem.eql(std.zig.Token.Tag, tags[root + 1 ..][0..suffix.len], &suffix))
+        return false;
+
+    const resolver = cache.zls orelse return false;
+    const binding = (resolver.analyser.lookupSymbolGlobal(resolver.handle, tree.tokenSlice(root), tree.tokenStart(root)) catch return false) orelse
+        return false;
+    if (binding.nameToken() != decl) return false;
+
+    for (tree.nodes.items(.tag), tree.nodes.items(.main_token), 0..) |tag, main, i| {
+        if (tag != .field_access or main != root + 5) continue;
+        const method: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        if (tree.firstToken(method) != root) continue;
+        const unwrap = tree.nodeData(method).node_and_token[0];
+        if (tree.nodeTag(unwrap) != .unwrap_optional) return false;
+        const field = tree.nodeData(unwrap).node_and_token[0];
+        if (tree.nodeTag(field) != .field_access) return false;
+        const local = tree.nodeData(field).node_and_token[0];
+        if (tree.nodeTag(local) != .identifier) return false;
+        const local_type = (resolver.analyser.resolveTypeOfNode(.of(local, resolver.handle)) catch return false) orelse return false;
+        if (local_type.is_type_val or local_type.data != .container) return false;
+        const field_type = (resolver.analyser.resolveTypeOfNode(.of(field, resolver.handle)) catch return false) orelse return false;
+        if (field_type.data != .optional or field_type.data.optional.data != .container) return false;
+        const callee = (resolver.analyser.resolveTypeOfNode(.of(method, resolver.handle)) catch return false) orelse return false;
+        return callee.data == .function and callee.data.function.parameters.len > 0 and
+            callee.data.function.parameters[0].type.data == .pointer;
+    }
+    return false;
+}
+
 fn chainMayBorrowReceiver(
     tree: *const Ast,
     cache: *const file_cache_mod.FileCache,
@@ -223,20 +264,12 @@ fn chainMayBorrowReceiver(
 ) bool {
     const tags = tree.tokens.items(.tag);
     var t = start;
-    var saw_unwrap = false;
     while (t + 2 <= last) {
         switch (tags[t]) {
             .period => {
-                switch (tags[t + 1]) {
-                    .identifier => if (tags[t + 2] == .l_paren and
-                        !callDoesNotBorrowReceiver(tree, cache, root, t, if (saw_unwrap) start else null))
-                        return true,
-                    .question_mark => {
-                        if (!unwrapsInlineReceiver(tree, cache, root, t)) break;
-                        saw_unwrap = true;
-                    },
-                    else => break,
-                }
+                if (tags[t + 1] != .identifier) break;
+                if (tags[t + 2] == .l_paren and !callDoesNotBorrowReceiver(tree, cache, root, t))
+                    return true;
                 t += 2;
             },
             .l_bracket => {
@@ -245,27 +278,6 @@ fn chainMayBorrowReceiver(
             },
             else => break,
         }
-    }
-    return false;
-}
-
-fn unwrapsInlineReceiver(
-    tree: *const Ast,
-    cache: *const file_cache_mod.FileCache,
-    root: Ast.TokenIndex,
-    dot: Ast.TokenIndex,
-) bool {
-    const resolver = cache.zls orelse return false;
-    for (tree.nodes.items(.tag), tree.nodes.items(.main_token), 0..) |tag, main, i| {
-        if (tag != .unwrap_optional or main != dot) continue;
-        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
-        if (tree.firstToken(node) != root) continue;
-
-        // An optional container holds its payload inline. Unwrapping an
-        // optional pointer instead gives access to the pointee's storage.
-        const resolved = (resolver.analyser.resolveTypeOfNode(.of(node, resolver.handle)) catch return false) orelse
-            return false;
-        return resolved.data == .container;
     }
     return false;
 }
@@ -386,23 +398,18 @@ fn namesBinding(
 
 /// A function-pointer field is loaded and called without an implicit
 /// receiver. A method with a value receiver only reads the receiver.
-/// Optional chains can only borrow from the local through inline storage.
+/// Keep treating unresolved calls and pointer receivers as possible escapes.
 fn callDoesNotBorrowReceiver(
     tree: *const Ast,
     cache: *const file_cache_mod.FileCache,
     root: Ast.TokenIndex,
     dot: Ast.TokenIndex,
-    optional_chain_start: ?Ast.TokenIndex,
 ) bool {
     const resolver = cache.zls orelse return false;
     for (tree.nodes.items(.tag), tree.nodes.items(.main_token), 0..) |tag, main, index| {
         if (tag != .field_access or main != dot) continue;
         const node: Ast.Node.Index = @fromBackingInt(@intCast(index));
         if (tree.firstToken(node) != root) continue;
-        if (optional_chain_start) |start| {
-            const receiver = tree.nodeData(node).node_and_token[0];
-            if (!optionalReceiverUsesInlineFields(tree, cache, receiver, start)) return true;
-        }
         const resolved = (resolver.analyser.resolveTypeOfNode(.of(node, resolver.handle)) catch return false) orelse
             return false;
         return switch (resolved.data) {
@@ -412,35 +419,6 @@ fn callDoesNotBorrowReceiver(
         };
     }
     return false;
-}
-
-fn optionalReceiverUsesInlineFields(
-    tree: *const Ast,
-    cache: *const file_cache_mod.FileCache,
-    receiver: Ast.Node.Index,
-    start: Ast.TokenIndex,
-) bool {
-    const resolver = cache.zls orelse return false;
-    var node = receiver;
-    // The root (including a pointer capture's initial dereference) already
-    // refers to local storage. Check only the fields projected from it.
-    while (tree.nodeMainToken(node) >= start) {
-        switch (tree.nodeTag(node)) {
-            .field_access => {
-                const resolved = (resolver.analyser.resolveTypeOfNode(.of(node, resolver.handle)) catch return false) orelse
-                    return false;
-                switch (resolved.data) {
-                    .container, .optional, .array => {},
-                    else => return false,
-                }
-                node = tree.nodeData(node).node_and_token[0];
-            },
-            .unwrap_optional => node = tree.nodeData(node).node_and_token[0],
-            .array_access => node = tree.nodeData(node).node_and_node[0],
-            else => return false,
-        }
-    }
-    return true;
 }
 
 /// True iff the anonymous literal at `period_tok` (`.` followed by `{`)
@@ -730,6 +708,8 @@ test "tagged-union-payload-early-exit: optional unwrap preserves inline receiver
         \\const OptionalCell = struct { inner: ?Cell = Cell{} };
         \\const CellPointer = struct { inner: *const Cell };
         \\const InlineCell = struct { inner: Cell = .{} };
+        \\const CellPointers = struct { items: [1]*const Cell };
+        \\const ExternalCell = @import("optional-test-dependency.zig").Cell;
         \\fn next() error{Unused}!u32 { return 2; }
         \\
     ;
@@ -742,6 +722,7 @@ test "tagged-union-payload-early-exit: optional unwrap preserves inline receiver
         init: []const u8,
         receiver_call: []const u8,
         capture: bool = false,
+        extra_param: []const u8 = "",
         count: usize,
     }{
         .{ .name = "inline-value", .payload = "?Cell", .init = "Cell{}", .receiver_call = ".?.readValue()", .count = 0 },
@@ -751,13 +732,18 @@ test "tagged-union-payload-early-exit: optional unwrap preserves inline receiver
         .{ .name = "field-after", .payload = "?CellPointer", .init = "CellPointer{ .inner = cell }", .receiver_call = ".?.inner.readPtr()", .count = 0 },
         .{ .name = "capture-before", .payload = "struct { ptr: *const OptionalCell }", .init = ".{ .ptr = outside }", .receiver_call = ".ptr.inner.?.readPtr()", .capture = true, .count = 0 },
         .{ .name = "capture-after", .payload = "?CellPointer", .init = "CellPointer{ .inner = cell }", .receiver_call = ".*.?.inner.readPtr()", .capture = true, .count = 0 },
-        .{ .name = "capture-inline", .payload = "OptionalCell", .init = ".{}", .receiver_call = ".inner.?.readPtr()", .capture = true, .count = 1 },
-        .{ .name = "capture-deref-inline", .payload = "?InlineCell", .init = "InlineCell{}", .receiver_call = ".*.?.inner.readPtr()", .capture = true, .count = 1 },
+        .{ .name = "inline-field-after", .payload = "?InlineCell", .init = "InlineCell{}", .receiver_call = ".?.inner.readPtr()", .count = 0 },
+        .{ .name = "indexed-before", .payload = "[1]?Cell", .init = ".{Cell{}}", .receiver_call = "[0].?.readPtr()", .count = 0 },
+        .{ .name = "indexed-after", .payload = "?CellPointers", .init = "CellPointers{ .items = .{cell} }", .receiver_call = ".?.items[0].readPtr()", .count = 0 },
+        .{ .name = "capture-inline", .payload = "OptionalCell", .init = ".{}", .receiver_call = ".inner.?.readPtr()", .capture = true, .count = 0 },
+        .{ .name = "capture-deref-inline", .payload = "?Cell", .init = "Cell{}", .receiver_call = ".*.?.readPtr()", .capture = true, .count = 0 },
+        .{ .name = "capture-pointer-payload", .payload = "*const OptionalCell", .init = "outside", .receiver_call = ".*.inner.?.readPtr()", .capture = true, .count = 0 },
+        .{ .name = "unresolved-payload", .payload = "?ExternalCell", .init = "external", .receiver_call = ".?.readPtr()", .extra_param = ", external: ExternalCell", .count = 0 },
     };
     inline for (cases) |case| {
         const src: [:0]const u8 = prelude ++
             "const State = union(enum) { active: " ++ case.payload ++ ", done: u32 };\n" ++
-            "fn update(cell: *const Cell, outside: *const OptionalCell) !State {\n" ++
+            "fn update(cell: *const Cell, outside: *const OptionalCell" ++ case.extra_param ++ ") !State {\n" ++
             "    _ = &cell; _ = &outside;\n" ++
             "    var state: State = .{ .active = " ++ case.init ++ " };\n" ++
             (if (case.capture)

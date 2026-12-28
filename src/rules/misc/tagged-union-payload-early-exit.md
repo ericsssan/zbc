@@ -75,11 +75,10 @@ resolve.value = .{ .err = msg };
   `x.payload[i].method()` when the indexed operand resolves to an array value,
   as with an inline array payload. Resolved by-value methods on array elements
   still count as reads. Indexing a slice or pointer accesses its backing storage,
-  so the rule stops the receiver chain there. The rule follows `x.payload.?.method()`
-  when the unwrap resolves to an inline container and the receiver chain stays
-  within the local's storage. Pointer-valued fields on either side of the unwrap
-  and optional pointer payloads lead to the pointee's storage. Explicit
-  address-taking, including `&x` and `&(x.payload.field)`, also counts even
+  so the rule stops the receiver chain there. For `local.payload.?.method()`,
+  the rule requires a bare local value, a resolved inline optional container
+  field, and a resolved method with a pointer receiver. Explicit address-taking,
+  including `&x` and `&(x.payload.field)`, also counts even
   when the address is passed to a function-pointer field callback. For
   `switch (x)` with a bare local identifier `x` as its operand, an arm's
   `|*payload|` capture can also expose the local's storage when the arm passes
