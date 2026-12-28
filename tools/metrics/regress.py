@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Finding-regression harness for zbc (issue #19).
 
-Runs `zbc --format=sarif` over a corpus, canonicalizes the findings, and
+Runs zbc with all rules selected over a corpus, canonicalizes the findings, and
 diffs them against a committed baseline so any rule/engine change shows
 its delta:
 
@@ -28,6 +28,8 @@ import subprocess
 import sys
 from collections import Counter
 
+from accuracy import HarnessError, all_rules_arg, known_rule_ids
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 
@@ -38,9 +40,13 @@ def run_zbc(zbc, corpus, timeout):
     # turns a hang (e.g. #32's unbounded recursion, which wedges a Debug
     # build at 0% CPU) into a harness error instead of a stalled CI job.
     try:
-        r = subprocess.run([zbc, "--format=sarif", corpus],
+        selection = all_rules_arg(known_rule_ids(zbc))
+        r = subprocess.run([zbc, selection, "--format=sarif", corpus],
                            capture_output=True, text=True, cwd=REPO,
                            timeout=timeout)
+    except (HarnessError, OSError) as e:
+        print(f"regress: {e}", file=sys.stderr)
+        sys.exit(2)
     except subprocess.TimeoutExpired:
         print(f"regress: zbc did not finish on {corpus} within {timeout} s "
               "(hang?)", file=sys.stderr)

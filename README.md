@@ -98,6 +98,18 @@ After the first syntax error a file may show follow-on parse errors.
 
 ## Rules
 
+`--enable` replaces the default rule set with the rules you name. To run
+the default rules and the opt-in `index-minus-one-without-zero-guard`
+rule, run these commands separately.
+
+```sh
+zbc src/
+zbc --enable=index-minus-one-without-zero-guard src/
+```
+
+The library's default `Config` and the self-scan run by `zig build` use
+the same default rule set.
+
 113 rules (10 flow-analysis invariants, 103 pattern detectors) in two families:
 
 **Flow analysis** — must-not-escape / must-not-free-twice guarantees via

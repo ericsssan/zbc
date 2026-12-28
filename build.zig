@@ -84,6 +84,23 @@ pub fn build(b: *std.Build) void {
     const cli_tests = b.addTest(.{ .root_module = cli_test_mod });
     test_step.dependOn(&b.addRunArtifact(cli_tests).step);
 
+    const rule_selection = b.step("test-rule-selection", "Test default and explicit rule selection in the CLI");
+    test_step.dependOn(rule_selection);
+    const index_fixture = b.path("test/fixtures/index_minus_one_without_zero_guard.zig");
+    const default_rules = b.addRunArtifact(exe);
+    default_rules.addArg("--format=compact");
+    default_rules.addFileArg(index_fixture);
+    default_rules.expectExitCode(0);
+    default_rules.expectStdErrEqual("");
+    rule_selection.dependOn(&default_rules.step);
+
+    const explicit_rule = b.addRunArtifact(exe);
+    explicit_rule.addArgs(&.{ "--format=compact", "--enable=index-minus-one-without-zero-guard" });
+    explicit_rule.addFileArg(index_fixture);
+    explicit_rule.expectExitCode(1);
+    explicit_rule.expectStdErrMatch("error(index-minus-one-without-zero-guard)");
+    rule_selection.dependOn(&explicit_rule.step);
+
     // Fuzz smoke test — runs each seed once under the normal test runner.
     const fuzz_mod = b.createModule(.{
         .root_source_file = b.path("src/fuzz_check.zig"),

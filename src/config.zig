@@ -42,9 +42,9 @@ pub const Config = struct {
         ".destroy(",
     },
 
-    /// Which invariants to enforce.  Defaults to all of them; the
-    /// CLI narrows it via `--enable` / `--disable`.
-    enabled: []const Invariant = all_invariants,
+    /// Which invariants to enforce. The CLI selects them via
+    /// `--enable` / `--disable`.
+    enabled: []const Invariant = &default_invariants,
 };
 
 /// Invariants zbc enforces.  All generic — no language-domain
@@ -830,6 +830,16 @@ pub const Invariant = enum {
 /// so the array cannot drift from it.
 pub const all_invariants = std.enums.values(Invariant);
 
+const default_invariants = blk: {
+    var enabled: [all_invariants.len - 1]Invariant = undefined;
+    var count = 0;
+    for (all_invariants) |inv| {
+        if (inv == .index_minus_one_without_zero_guard) continue;
+        enabled[count] = inv;
+        count += 1;
+    }
+    break :blk enabled;
+};
 
 pub const Default: Config = .{};
 
@@ -873,6 +883,9 @@ fn kebabMatches(field_name: []const u8, name: []const u8) bool {
 test "Default config defaults" {
     try std.testing.expectEqualStrings("ArenaAllocator.init", Default.arena_init_patterns[0]);
     try std.testing.expectEqualStrings(".deinit(", Default.arena_kill_patterns[0]);
+    for (all_invariants) |inv| {
+        try std.testing.expectEqual(inv != .index_minus_one_without_zero_guard, isEnabled(&Default, inv));
+    }
 }
 
 test "invariantFromName round-trips every variant" {

@@ -132,9 +132,14 @@ def known_rule_ids(zbc):
         head = line.split(" ", 1)[0]
         if RULE_ID_RE.match(head):
             ids.add(head)
-    if not ids:
+    if r.returncode != 0 or not ids:
         raise HarnessError("could not read rule ids from `zbc --list-rules`")
     return ids
+
+
+def all_rules_arg(rule_ids):
+    """Select every invariant, including opt-in rules."""
+    return "--enable=" + ",".join(sorted(rule_ids - {"parse-error"}))
 
 
 def check_parses(zig, path, name=None):
@@ -151,11 +156,11 @@ def check_parses(zig, path, name=None):
                            f"Zig zbc is built with, via --zig):\n{err[:1000]}")
 
 
-def run_zbc(zbc, path, timeout, name=None):
+def run_zbc(zbc, path, timeout, name=None, rule_args=()):
     """Findings for one file as a set of (rule, line)."""
     name = name or path
     try:
-        r = subprocess.run([zbc, "--format=sarif", path], capture_output=True,
+        r = subprocess.run([zbc, *rule_args, "--format=sarif", path], capture_output=True,
                            text=True, cwd=REPO, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise HarnessError(f"{name}: zbc did not finish within {timeout} s (hang?)")
@@ -720,10 +725,11 @@ def main():
             entries = load_in_repo(corpus, known)
 
         phase = "scan"
+        rule_args = (all_rules_arg(known),)
 
         def analyze(e):
             check_parses(args.zig, e["path"], e["name"])
-            findings = run_zbc(args.zbc, e["path"], args.timeout, e["name"])
+            findings = run_zbc(args.zbc, e["path"], args.timeout, e["name"], rule_args)
             return findings, read_text(e["path"], e["name"])
 
         found, texts, errors = {}, {}, []

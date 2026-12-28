@@ -4,6 +4,14 @@ All notable changes to this project are documented here. Versions follow [Semant
 
 ## [Unreleased]
 
+### Changed
+
+- `index-minus-one-without-zero-guard` is opt-in. Since `--enable` replaces
+  the default rule set, run `zbc src/` and
+  `zbc --enable=index-minus-one-without-zero-guard src/` separately to run
+  both. The library's default `Config` also omits the rule, and the
+  `zig build` self-scan follows the default CLI rule set.
+
 ### Fixed
 
 - Index-minus-one: a `c[0]` access or an `and`/`or` guard now counts only on the paths that evaluate it, so `s.items[s.items.len - 1]` after `if (k) log(s.items[0]);` or after `(q and s.items.len > 0) or …` is reported, with or without a removal. They also have to name the same container: `other.items.len > 0 and …` no longer counts. `end > start and buf[end - 1]` needs `start` to be known not to be negative, and `end != start` no longer counts ([#101](https://github.com/ericsssan/zbc/issues/101)).

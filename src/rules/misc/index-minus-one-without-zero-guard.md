@@ -4,6 +4,17 @@
 **Category:** misc / bounds  
 **Tier:** 1 (token walk)
 
+This rule is opt-in. The library's default `Config` omits it, and the
+`zig build` self-scan uses the default CLI rule set.
+
+`--enable` replaces the default rule set. To run both the defaults and
+this rule, use two invocations.
+
+```sh
+zbc src/
+zbc --enable=index-minus-one-without-zero-guard src/
+```
+
 ## What this checks
 
 `buf[idx - 1]` where the subtraction `idx - 1` is not guarded against

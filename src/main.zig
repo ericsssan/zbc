@@ -58,7 +58,7 @@ pub fn main(init: std.process.Init) !void {
     defer paths.deinit(gpa);
     var enabled: std.ArrayListUnmanaged(lib.Invariant) = .empty;
     defer enabled.deinit(gpa);
-    try enabled.appendSlice(gpa, lib.all_invariants);
+    try enabled.appendSlice(gpa, lib.DefaultConfig.enabled);
     var enabled_explicit = false;
     var format: Format = .rich;
     var color_off = false;
