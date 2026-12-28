@@ -202,18 +202,19 @@ findings that changed category, and needs no Zig, so it takes seconds.
 
 - **On a PR** the base is the base branch tip the PR is merged onto (the
   first parent of the merge commit CI checks out).
-- **On a push to main** the base is main as it was before the push. A PR
-  that was merged with the override passes; so does a direct push whose
-  commits carry the override trailer. A direct push that lowers the
-  baseline without one fails on main, which is what should happen: it
-  would have failed as a PR.
+- **On a push to main** the base is main as it was before the push. The
+  gate checks PR associations for the pushed commits. For a label
+  override, every commit must have an associated PR, and every
+  associated PR must be merged into this repository's main branch and
+  carry the override label. A trailer can allow a recall drop only when
+  every lookup confirms no associated PR. A failed lookup or a mix of
+  associated and unassociated commits grants neither override.
 - If the base has no baseline yet (the PR that adds it), the check is
   skipped. After a force push to main the pre-push commit is no longer
   on a branch; `tools/metrics/resolve_base.sh` fetches it by SHA and
-  compares with its merge-base with the pushed tip, so every rewritten commit is checked
-  and scanned for the trailer. If it can't be fetched, the check falls
-  back to the pushed tip's first parent (`HEAD^`), which covers only the
-  last commit and only its trailer; the run warns when that happens.
+  compares with its merge-base with the pushed tip. The workflow fails
+  if it can't establish the pre-push revision, since it needs that
+  revision to load the trusted resolver and identify the pushed commits.
   On a PR, a merge commit without a first parent (a shallow checkout)
   fails the step instead of skipping the check. CI tests these paths
   with `tools/metrics/test_resolve_base.sh` (in `ci.yml`).
@@ -237,10 +238,18 @@ the same file in one change still reads as a lost TP: split the change
 or use the override. The baseline
 still lists the old line, so run `--update-baseline` to refresh it.
 
-The workflow runs the comparison code from the change itself, so a PR
-could also edit the workflow or the harness to disable it. Review
-changes under `tools/metrics/` and `.github/workflows/` with that in
-mind.
+The workflow runs the base revision's comparator and reads the
+candidate baseline as JSON. Changes under `.github/workflows/` or
+`tools/metrics/` require the `accuracy-baseline-change` PR label even
+when recall holds. This excludes the three metrics baseline JSON files
+and this README. The direct-push trailer applies only to recall drops.
+
+GitHub's `pull_request` workflow definition still comes from the PR
+merge revision, so edits to workflows need review. Making **Baseline
+vs base revision** a required check can block merging when the check
+fails or its result is missing. A required check name alone does not
+make the workflow definition immutable. Branch protection and review
+requirements are repository owner decisions.
 
 Precision is reported but **not gated**, for now:
 
