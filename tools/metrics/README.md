@@ -17,6 +17,9 @@ quietly.
 removed finding, labeled or not, and leaves it to the reviewer to say
 whether the change is good.
 
+Both tools select every rule, including opt-in rules, to measure detector
+behavior independently of the CLI defaults.
+
 ## Labels
 
 Ground truth lives next to the code, as trailing comments on the line

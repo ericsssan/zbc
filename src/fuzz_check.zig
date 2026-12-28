@@ -81,7 +81,7 @@ pub fn analyzeBytes(gpa: std.mem.Allocator, raw: []const u8) !void {
     var tree = try Ast.parse(gpa, src, .{});
     defer tree.deinit(gpa);
 
-    const config = &config_mod.Default;
+    const config: *const config_mod.Config = &.{ .enabled = config_mod.all_invariants };
     var problems: std.ArrayListUnmanaged(problem_mod.Problem) = .empty;
 
     var cache = file_cache_mod.FileCache.init(gpa, &tree);

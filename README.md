@@ -98,6 +98,10 @@ After the first syntax error a file may show follow-on parse errors.
 
 ## Rules
 
+To run the opt-in `index-minus-one-without-zero-guard` rule, use
+`zbc --enable=index-minus-one-without-zero-guard src/`.
+`--enable` selects only the rules you name.
+
 113 rules (10 flow-analysis invariants, 103 pattern detectors) in two families:
 
 **Flow analysis** — must-not-escape / must-not-free-twice guarantees via

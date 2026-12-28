@@ -4,6 +4,10 @@
 **Category:** misc / bounds  
 **Tier:** 1 (token walk)
 
+This rule is opt-in. Run it with
+`zbc --enable=index-minus-one-without-zero-guard src/`.
+List any additional rules to run in the comma-separated `--enable` argument.
+
 ## What this checks
 
 `buf[idx - 1]` where the subtraction `idx - 1` is not guarded against
