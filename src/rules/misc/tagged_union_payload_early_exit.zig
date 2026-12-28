@@ -43,7 +43,7 @@ pub fn check(
 
     var node_idx: u32 = 1;
     while (node_idx < tree.nodes.len) : (node_idx += 1) {
-        const node: Ast.Node.Index = @enumFromInt(node_idx);
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(node_idx));
         if (tree.nodeTag(node) != .fn_decl) continue;
         if (returnsType(tree, node)) continue;
         const body = bodyOf(tree, node) orelse continue;
@@ -174,6 +174,7 @@ fn frameLocalUnobservedOnExit(
                 // A period before the name makes it a field in another chain (#83).
                 if (t > 0 and tags[t - 1] == .period) continue;
                 if (!std.mem.eql(u8, tree.tokenSlice(t), name)) continue;
+                if (directOptionalPayloadMayBorrow(tree, cache, t, decl + 1, last)) return false;
                 const receiver = groupedIdentifierSpan(tree, t, last);
                 if (chainMayBorrowReceiver(tree, cache, receiver.first, receiver.last + 1, last)) return false;
             },
@@ -210,6 +211,46 @@ fn isAddressOf(tree: *const Ast, token: Ast.TokenIndex) bool {
     // A binary mask can have the same tokens on its right-hand side.
     for (tree.nodes.items(.tag), tree.nodes.items(.main_token)) |tag, main| {
         if (tag == .address_of and main == token) return true;
+    }
+    return false;
+}
+
+/// Match `local.payload.?.method()` on a resolved local value. Only the
+/// pointer-receiver call on its inline optional payload can borrow the local.
+fn directOptionalPayloadMayBorrow(
+    tree: *const Ast,
+    cache: *const file_cache_mod.FileCache,
+    root: Ast.TokenIndex,
+    decl: Ast.TokenIndex,
+    last: Ast.TokenIndex,
+) bool {
+    const tags = tree.tokens.items(.tag);
+    const suffix = [_]std.zig.Token.Tag{ .period, .identifier, .period, .question_mark, .period, .identifier, .l_paren };
+    if (last - root < suffix.len or !std.mem.eql(std.zig.Token.Tag, tags[root + 1 ..][0..suffix.len], &suffix))
+        return false;
+
+    const resolver = cache.zls orelse return false;
+    const binding = (resolver.analyser.lookupSymbolGlobal(resolver.handle, tree.tokenSlice(root), tree.tokenStart(root)) catch return false) orelse
+        return false;
+    if (binding.nameToken() != decl) return false;
+
+    for (tree.nodes.items(.tag), tree.nodes.items(.main_token), 0..) |tag, main, i| {
+        if (tag != .field_access or main != root + 5) continue;
+        const method: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        if (tree.firstToken(method) != root) continue;
+        const unwrap = tree.nodeData(method).node_and_token[0];
+        if (tree.nodeTag(unwrap) != .unwrap_optional) return false;
+        const field = tree.nodeData(unwrap).node_and_token[0];
+        if (tree.nodeTag(field) != .field_access) return false;
+        const local = tree.nodeData(field).node_and_token[0];
+        if (tree.nodeTag(local) != .identifier) return false;
+        const local_type = (resolver.analyser.resolveTypeOfNode(.of(local, resolver.handle)) catch return false) orelse return false;
+        if (local_type.is_type_val or local_type.data != .container) return false;
+        const field_type = (resolver.analyser.resolveTypeOfNode(.of(field, resolver.handle)) catch return false) orelse return false;
+        if (field_type.data != .optional or field_type.data.optional.data != .container) return false;
+        const callee = (resolver.analyser.resolveTypeOfNode(.of(method, resolver.handle)) catch return false) orelse return false;
+        return callee.data == .function and callee.data.function.parameters.len > 0 and
+            callee.data.function.parameters[0].type.data == .pointer;
     }
     return false;
 }
@@ -649,4 +690,80 @@ test "tagged-union-payload-early-exit: bare local receiver with the same name as
         \\fn compute() !u32 { return error.Failed; }
         \\
     );
+}
+
+test "tagged-union-payload-early-exit: optional unwrap preserves inline receiver storage (#65)" {
+    const resolver_mod = @import("../../type_resolver.zig");
+    const gpa = std.testing.allocator;
+    var ctx: resolver_mod.TypeContext = undefined;
+    try ctx.init(gpa, std.testing.io);
+    defer ctx.deinit();
+
+    const prelude =
+        \\const Cell = struct {
+        \\    value: u32 = 1,
+        \\    fn readPtr(self: *const Cell) u32 { return self.value; }
+        \\    fn readValue(self: Cell) u32 { return self.value; }
+        \\};
+        \\const OptionalCell = struct { inner: ?Cell = Cell{} };
+        \\const CellPointer = struct { inner: *const Cell };
+        \\const InlineCell = struct { inner: Cell = .{} };
+        \\const CellPointers = struct { items: [1]*const Cell };
+        \\const ExternalCell = @import("optional-test-dependency.zig").Cell;
+        \\fn next() error{Unused}!u32 { return 2; }
+        \\
+    ;
+
+    // All methods return a scalar, and next always succeeds. The rule models
+    // pointer receivers as potential borrows regardless of the method body.
+    const cases = [_]struct {
+        name: []const u8,
+        payload: []const u8,
+        init: []const u8,
+        receiver_call: []const u8,
+        capture: bool = false,
+        extra_param: []const u8 = "",
+        count: usize,
+    }{
+        .{ .name = "inline-value", .payload = "?Cell", .init = "Cell{}", .receiver_call = ".?.readValue()", .count = 0 },
+        .{ .name = "caller-pointer", .payload = "?*const Cell", .init = "cell", .receiver_call = ".?.readPtr()", .count = 0 },
+        .{ .name = "inline-pointer", .payload = "?Cell", .init = "Cell{}", .receiver_call = ".?.readPtr()", .count = 1 },
+        .{ .name = "field-before", .payload = "*const OptionalCell", .init = "outside", .receiver_call = ".inner.?.readPtr()", .count = 0 },
+        .{ .name = "field-after", .payload = "?CellPointer", .init = "CellPointer{ .inner = cell }", .receiver_call = ".?.inner.readPtr()", .count = 0 },
+        .{ .name = "capture-before", .payload = "struct { ptr: *const OptionalCell }", .init = ".{ .ptr = outside }", .receiver_call = ".ptr.inner.?.readPtr()", .capture = true, .count = 0 },
+        .{ .name = "capture-after", .payload = "?CellPointer", .init = "CellPointer{ .inner = cell }", .receiver_call = ".*.?.inner.readPtr()", .capture = true, .count = 0 },
+        .{ .name = "inline-field-after", .payload = "?InlineCell", .init = "InlineCell{}", .receiver_call = ".?.inner.readPtr()", .count = 0 },
+        .{ .name = "indexed-before", .payload = "[1]?Cell", .init = ".{Cell{}}", .receiver_call = "[0].?.readPtr()", .count = 0 },
+        .{ .name = "indexed-after", .payload = "?CellPointers", .init = "CellPointers{ .items = .{cell} }", .receiver_call = ".?.items[0].readPtr()", .count = 0 },
+        .{ .name = "capture-inline", .payload = "OptionalCell", .init = ".{}", .receiver_call = ".inner.?.readPtr()", .capture = true, .count = 0 },
+        .{ .name = "capture-deref-inline", .payload = "?Cell", .init = "Cell{}", .receiver_call = ".*.?.readPtr()", .capture = true, .count = 0 },
+        .{ .name = "capture-pointer-payload", .payload = "*const OptionalCell", .init = "outside", .receiver_call = ".*.inner.?.readPtr()", .capture = true, .count = 0 },
+        .{ .name = "unresolved-payload", .payload = "?ExternalCell", .init = "external", .receiver_call = ".?.readPtr()", .extra_param = ", external: ExternalCell", .count = 0 },
+    };
+    inline for (cases) |case| {
+        const src: [:0]const u8 = prelude ++
+            "const State = union(enum) { active: " ++ case.payload ++ ", done: u32 };\n" ++
+            "fn update(cell: *const Cell, outside: *const OptionalCell" ++ case.extra_param ++ ") !State {\n" ++
+            "    _ = &cell; _ = &outside;\n" ++
+            "    var state: State = .{ .active = " ++ case.init ++ " };\n" ++
+            (if (case.capture)
+                "    switch (state) { .active => |*captured| { _ = captured" ++ case.receiver_call ++ "; }, else => {} }\n"
+            else
+                "    _ = state.active" ++ case.receiver_call ++ ";\n") ++
+            "    state = .{ .done = try next() };\n" ++
+            "    return state;\n" ++
+            "}\n";
+        var resolver: resolver_mod.TypeResolver = undefined;
+        try resolver.init(&ctx, gpa, "/" ++ case.name ++ ".zig", src);
+        defer resolver.deinit();
+        const tree = &resolver.handle.tree;
+        try std.testing.expectEqual(0, tree.errors.len);
+        var cache = file_cache_mod.FileCache.init(gpa, tree);
+        defer cache.deinit();
+        cache.setZls(&resolver);
+        var problems: std.ArrayListUnmanaged(Problem) = .empty;
+        defer testing.freeProblems(gpa, &problems);
+        try check(gpa, tree, &cache, &config_mod.Default, &problems);
+        try std.testing.expectEqual(case.count, problems.items.len);
+    }
 }
