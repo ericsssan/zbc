@@ -6,7 +6,11 @@ All notable changes to this project are documented here. Versions follow [Semant
 
 ### Changed
 
-- `index-minus-one-without-zero-guard` is opt-in. Select it with `--enable=index-minus-one-without-zero-guard`.
+- `index-minus-one-without-zero-guard` is opt-in. Since `--enable` replaces
+  the default rule set, run `zbc src/` and
+  `zbc --enable=index-minus-one-without-zero-guard src/` separately to run
+  both. The library's default `Config` also omits the rule, and the
+  `zig build` self-scan follows the default CLI rule set.
 
 ### Fixed
 
