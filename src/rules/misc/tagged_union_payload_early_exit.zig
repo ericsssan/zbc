@@ -107,7 +107,7 @@ fn checkBody(
         // unless a `defer`/`errdefer` reads it on the way out, or its
         // address escapes (`&x`).  Skip the frame-local case only.
         if (lhs_start == lhs_end and
-            frameLocalUnobservedOnExit(tree, cache, first, last, lhs_end))
+            frameLocalUnobservedOnExit(tree, cache, body, lhs_end))
         {
             t = rbrace;
             continue;
@@ -130,11 +130,12 @@ fn checkBody(
 fn frameLocalUnobservedOnExit(
     tree: *const Ast,
     cache: *file_cache_mod.FileCache,
-    first: Ast.TokenIndex,
-    last: Ast.TokenIndex,
+    body: Ast.Node.Index,
     lhs: Ast.TokenIndex,
 ) bool {
     const tags = tree.tokens.items(.tag);
+    const first = tree.firstToken(body);
+    const last = tree.lastToken(body);
     const name = tree.tokenSlice(lhs);
     var decl = lhs;
     var depth: u32 = 0;
@@ -174,9 +175,12 @@ fn frameLocalUnobservedOnExit(
                 // A period before the name makes it a field in another chain (#83).
                 if (t > 0 and tags[t - 1] == .period) continue;
                 if (!std.mem.eql(u8, tree.tokenSlice(t), name)) continue;
-                if (directOptionalPayloadMayBorrow(tree, cache, t, decl + 1, last)) return false;
                 const receiver = groupedIdentifierSpan(tree, t, last);
-                if (chainMayBorrowReceiver(tree, cache, receiver.first, receiver.last + 1, last)) return false;
+                if (directOptionalPayloadMayBorrow(tree, cache, t, decl + 1, last) or
+                    chainMayBorrowReceiver(tree, cache, receiver.first, receiver.last + 1, last))
+                {
+                    if (!methodCallFollowsAssignment(tree, body, lhs, receiver.first)) return false;
+                }
             },
             .keyword_switch => {
                 if (switchCaptureMayEscape(tree, cache, t, decl + 1)) return false;
@@ -205,6 +209,33 @@ fn frameLocalUnobservedOnExit(
         }
     }
     return true;
+}
+
+/// Only use source order for a direct assignment and a later standalone
+/// call in the function body. Calls or assignments inside loops, defers,
+/// labelled blocks, or other nested expressions keep the old behavior.
+fn methodCallFollowsAssignment(
+    tree: *const Ast,
+    body: Ast.Node.Index,
+    lhs: Ast.TokenIndex,
+    receiver: Ast.TokenIndex,
+) bool {
+    if (receiver <= lhs) return false;
+    var block_buf: [2]Ast.Node.Index = undefined;
+    const stmts = tree.blockStatements(&block_buf, body) orelse return false;
+    var seen_assignment = false;
+    for (stmts) |stmt| {
+        const start = tree.firstToken(stmt);
+        if (start == lhs) {
+            seen_assignment = tree.nodeTag(stmt) == .assign and tree.nodeMainToken(stmt) == lhs + 1;
+        }
+        if (start < receiver) continue;
+        if (start != receiver or !seen_assignment) return false;
+        var call_buf: [1]Ast.Node.Index = undefined;
+        const call = tree.fullCall(&call_buf, stmt) orelse return false;
+        return tree.nodeTag(call.ast.fn_expr) == .field_access;
+    }
+    return false;
 }
 
 fn isAddressOf(tree: *const Ast, token: Ast.TokenIndex) bool {
@@ -633,6 +664,57 @@ test "tagged-union-payload-early-exit: local var whose address escapes via a pay
         \\}
         \\fn init() !*u32 { return error.Failed; }
         \\
+    );
+}
+
+const escapeOrderFixture =
+    \\const Payload = struct {
+    \\    value: u32,
+    \\    fn remember(self: *Payload, slot: *?*Payload) void { slot.* = self; }
+    \\};
+    \\const State = union(enum) { empty, active: Payload, ready: Payload };
+    \\fn load(ok: bool) !Payload {
+    \\    if (!ok) return error.Unavailable;
+    \\    return .{ .value = 1 };
+    \\}
+    \\
+;
+
+test "tagged-union-payload-early-exit: standalone method after the fallible assignment is quiet (#65)" {
+    try testing.expectNoFire(check, escapeOrderFixture ++
+        \\fn f(ok: bool) !void {
+        \\    var state: State = .empty;
+        \\    var remembered: ?*Payload = null;
+        \\    state = .{ .ready = try load(ok) };
+        \\    state.ready.remember(&remembered);
+        \\    if (remembered) |payload| _ = payload.value;
+        \\}
+    );
+}
+
+test "tagged-union-payload-early-exit: method before the fallible assignment fires (#65)" {
+    try testing.expectFires(check, R, escapeOrderFixture ++
+        \\fn f(ok: bool) !void {
+        \\    var state: State = .{ .active = .{ .value = 0 } };
+        \\    var remembered: ?*Payload = null;
+        \\    state.active.remember(&remembered);
+        \\    errdefer if (remembered) |payload| { _ = payload.value; };
+        \\    state = .{ .ready = try load(ok) };
+        \\}
+    );
+}
+
+test "tagged-union-payload-early-exit: method after the assignment in a loop can run on a prior iteration (#65)" {
+    try testing.expectFires(check, R, escapeOrderFixture ++
+        \\fn f(inputs: []const bool) !void {
+        \\    var state: State = .empty;
+        \\    var remembered: ?*Payload = null;
+        \\    errdefer if (remembered) |payload| { _ = payload.value; };
+        \\    for (inputs) |ok| {
+        \\        state = .{ .ready = try load(ok) };
+        \\        state.ready.remember(&remembered);
+        \\    }
+        \\}
     );
 }
 
