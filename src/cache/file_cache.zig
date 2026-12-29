@@ -2037,18 +2037,42 @@ const Watchdog = struct {
     limit_ms: u32,
     msg: []const u8,
 
+    fn monotonicNs() u64 {
+        var ts: std.c.timespec = undefined;
+        if (std.c.clock_gettime(.MONOTONIC, &ts) != 0) {
+            fail("watchdog: could not read the monotonic clock\n");
+        }
+        return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
+    }
+
+    fn expired(self: *const Watchdog, elapsed_ns: u64) bool {
+        return elapsed_ns >= @as(u64, self.limit_ms) * std.time.ns_per_ms;
+    }
+
     fn run(self: *Watchdog) void {
-        var waited_ms: u32 = 0;
-        while (waited_ms < self.limit_ms) : (waited_ms += 10) {
+        if (self.done.load(.acquire)) return;
+        const start_ns = monotonicNs();
+        while (!self.expired(monotonicNs() - start_ns)) {
             if (self.done.load(.acquire)) return;
             const ts: std.c.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
             _ = std.c.nanosleep(&ts, null);
         }
         if (self.done.load(.acquire)) return;
-        _ = std.c.write(2, self.msg.ptr, self.msg.len);
+        fail(self.msg);
+    }
+
+    fn fail(msg: []const u8) noreturn {
+        _ = std.c.write(2, msg.ptr, msg.len);
         std.c._exit(1);
     }
 };
+
+test "FileCache: watchdog expires at its elapsed time limit" {
+    const watchdog: Watchdog = .{ .limit_ms = 30_000, .msg = "" };
+    try std.testing.expect(!watchdog.expired(30 * std.time.ns_per_s - 1));
+    try std.testing.expect(watchdog.expired(30 * std.time.ns_per_s));
+    try std.testing.expect(watchdog.expired(31 * std.time.ns_per_s));
+}
 
 test "FileCache: resolveTransitiveTakes terminates on a namespace-qualified same-file field type (#32)" {
     // `inner: ns.Inner` is namespace-qualified, so filterMayFreeFields
