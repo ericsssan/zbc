@@ -34,40 +34,137 @@ jobs:
           # The base revision's baseline (and, on push, the pushed
           # commits' messages) come from history.  The repo is small.
           fetch-depth: 0
-      - name: Find the base revision's baseline
+          persist-credentials: false
+      - name: Resolve trusted comparison revisions
         id: base
         env:
-          # See tools/metrics/resolve_base.sh (tested by
-          # tools/metrics/test_resolve_base.sh in ci.yml).
           BEFORE: ${{ github.event.before }}
-        run: bash tools/metrics/resolve_base.sh "$GITHUB_EVENT_NAME" "$BEFORE"
-      - name: Compare the checked-in baseline with the base revision's
-        if: steps.base.outputs.found == 'true'
-        env:
-          PR_HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'accuracy-baseline-change') }}
-          BASE_SHA: ${{ steps.base.outputs.sha }}
-          GH_TOKEN: ${{ github.token }}
         run: |
-          allow=
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            if [ "$PR_HAS_LABEL" = true ]; then
-              allow=--allow-drop
-              echo "::notice::The PR has the accuracy-baseline-change label, so a recall drop is reported but doesn't fail."
+            if ! trusted=$(git rev-parse -q --verify 'HEAD^1^{commit}'); then
+              echo "::error::The PR merge commit has no first parent to compare with."
+              exit 1
             fi
           else
-            # Only real trailers count, not a matching line in a body.
-            trailers=$(git log --format='%(trailers:key=Accuracy-Baseline-Change,valueonly)' \
-                         "$BASE_SHA..$GITHUB_SHA" | grep -v '^[[:space:]]*$' || true)
-            # The PR (if any) this push merged; empty for a direct push.
-            labels=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
-                       --jq '.[].labels[].name' || true)
-            if [ -n "$trailers" ]; then
-              allow=--allow-drop
-              echo "::notice::A pushed commit has an Accuracy-Baseline-Change trailer, so a recall drop is reported but doesn't fail."
-            elif grep -qx accuracy-baseline-change <<< "$labels"; then
-              allow=--allow-drop
-              echo "::notice::The merged PR has the accuracy-baseline-change label, so a recall drop is reported but doesn't fail."
+            if [[ ! "$BEFORE" =~ ^[0-9a-f]{40}$ || "$BEFORE" = 0000000000000000000000000000000000000000 ]]; then
+              echo "::error::No trusted pre-push revision is available."
+              exit 1
+            fi
+            if ! git cat-file -e "$BEFORE^{commit}"; then
+              git fetch --no-tags origin "$BEFORE"
+            fi
+            trusted=$BEFORE
+          fi
+          echo "trusted=$trusted" >> "$GITHUB_OUTPUT"
+          git show "$trusted:tools/metrics/resolve_base.sh" > "$RUNNER_TEMP/resolve_base.sh"
+          bash "$RUNNER_TEMP/resolve_base.sh" "$GITHUB_EVENT_NAME" "$BEFORE"
+
+      - name: Check the label and direct-push override policy
+        id: policy
+        env:
+          PR_HAS_GATE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'accuracy-gate-change') }}
+          PR_HAS_RECALL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'accuracy-baseline-change') }}
+          TRUSTED_SHA: ${{ steps.base.outputs.trusted }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          has_gate_label=false
+          has_recall_label=false
+          allow_drop=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            has_gate_label=$PR_HAS_GATE_LABEL
+            has_recall_label=$PR_HAS_RECALL_LABEL
+          else
+            # Look up the entire pushed range, including commits in a rebase
+            # or batch push. A failed lookup cannot establish a direct push.
+            commits=$(git rev-list "$TRUSTED_SHA..$GITHUB_SHA")
+            association=
+            all_have_gate_label=true
+            all_have_recall_label=true
+            for commit in $commits; do
+              if ! pages=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$commit/pulls") ||
+                 ! approval=$(jq -er --arg repository "$GITHUB_REPOSITORY" '
+                   def all_have_label($label): all(.[]; any(.labels[]; .name == $label));
+                   if type != "array" or length == 0 or any(.[]; type != "array") then
+                     error("expected pages of pull requests")
+                   else
+                     add | if length == 0 then "none false false"
+                     elif all(.[]; .merged_at != null and .base.ref == "main"
+                       and .base.repo.full_name == $repository)
+                     then ["merged", all_have_label("accuracy-gate-change"),
+                           all_have_label("accuracy-baseline-change")] | join(" ")
+                     else "ineligible false false" end
+                   end
+                 ' <<< "$pages"); then
+                echo "::warning::Could not determine PR association for $commit."
+                association=unknown
+                break
+              fi
+              read -r result gate_label recall_label <<< "$approval"
+              if [ -n "$association" ] && [ "$association" != "$result" ]; then
+                association=mixed
+                break
+              fi
+              association=$result
+              if [ "$association" = ineligible ]; then
+                break
+              fi
+              if [ "$gate_label" != true ]; then
+                all_have_gate_label=false
+              fi
+              if [ "$recall_label" != true ]; then
+                all_have_recall_label=false
+              fi
+            done
+            if [ "$association" = merged ]; then
+              has_gate_label=$all_have_gate_label
+              has_recall_label=$all_have_recall_label
+            elif [ "$association" = none ]; then
+              trailers=$(git log --format="%(trailers:key=Accuracy-Baseline-Change,valueonly)" \
+                           "$TRUSTED_SHA..$GITHUB_SHA")
+              if [[ "$trailers" =~ [^[:space:]] ]]; then
+                allow_drop=true
+                echo "::notice::A direct push has an Accuracy-Baseline-Change trailer."
+              fi
             fi
           fi
-          python3 tools/metrics/accuracy.py --compare-baselines \
-            "$RUNNER_TEMP/base_baseline.json" tools/metrics/accuracy_baseline.json $allow
+
+          # Disable rename detection so moving a protected file out of its
+          # directory still requires the label.
+          if git diff --quiet --no-ext-diff --no-renames "$TRUSTED_SHA" "$GITHUB_SHA" -- \
+              .github/workflows/ tools/metrics/ \
+              ':(exclude)tools/metrics/README.md' \
+              ':(exclude)tools/metrics/accuracy_baseline.json' \
+              ':(exclude)tools/metrics/accuracy_baseline_external.json' \
+              ':(exclude)tools/metrics/baseline.json'; then
+            :
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then
+              exit "$status"
+            fi
+            if [ "$has_gate_label" != true ]; then
+              echo "::error::Changes to workflows or the metrics harness require the accuracy-gate-change PR label."
+              exit 1
+            fi
+          fi
+
+          if [ "$has_recall_label" = true ]; then
+            allow_drop=true
+            echo "::notice::The PR has the accuracy-baseline-change label."
+          fi
+          echo "allow_drop=$allow_drop" >> "$GITHUB_OUTPUT"
+
+      - name: Compare candidate baseline data using the base revision
+        if: steps.base.outputs.found == 'true'
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+          ALLOW_DROP: ${{ steps.policy.outputs.allow_drop }}
+        run: |
+          git show "$BASE_SHA:tools/metrics/accuracy.py" > "$RUNNER_TEMP/accuracy.py"
+          git show "$GITHUB_SHA:tools/metrics/accuracy_baseline.json" > "$RUNNER_TEMP/candidate_baseline.json"
+          args=()
+          if [ "$ALLOW_DROP" = true ]; then
+            args+=(--allow-drop)
+          fi
+          python3 -I "$RUNNER_TEMP/accuracy.py" --compare-baselines \
+            "$RUNNER_TEMP/base_baseline.json" "$RUNNER_TEMP/candidate_baseline.json" "${args[@]}"
