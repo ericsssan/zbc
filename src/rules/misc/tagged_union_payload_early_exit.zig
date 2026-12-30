@@ -176,11 +176,10 @@ fn frameLocalUnobservedOnExit(
                 if (t > 0 and tags[t - 1] == .period) continue;
                 if (!std.mem.eql(u8, tree.tokenSlice(t), name)) continue;
                 const receiver = groupedIdentifierSpan(tree, t, last);
-                if (directOptionalPayloadMayBorrow(tree, cache, t, decl + 1, last) or
-                    chainMayBorrowReceiver(tree, cache, receiver.first, receiver.last + 1, last))
-                {
-                    if (!methodCallFollowsAssignment(tree, body, lhs, receiver.first)) return false;
-                }
+                const borrowed = directOptionalPayloadBorrow(tree, cache, t, decl + 1, last) orelse
+                    chainReceiverBorrow(tree, cache, receiver.first, receiver.last + 1, last) orelse continue;
+                if (tags[borrowed] == .builtin and !namesBinding(tree, cache, t, decl + 1)) continue;
+                if (!methodCallFollowsAssignment(tree, body, lhs, borrowed)) return false;
             },
             .keyword_switch => {
                 if (switchCaptureMayEscape(tree, cache, t, decl + 1)) return false;
@@ -246,71 +245,148 @@ fn isAddressOf(tree: *const Ast, token: Ast.TokenIndex) bool {
     return false;
 }
 
-/// Match `local.payload.?.method()` on a resolved local value. Only the
+/// Match `local.payload.?.method()` on a resolved local value, where the
+/// payload can also be written `@field(local, "payload")`. Only the
 /// pointer-receiver call on its inline optional payload can borrow the local.
-fn directOptionalPayloadMayBorrow(
+/// Returns the first token of the receiver chain.
+fn directOptionalPayloadBorrow(
     tree: *const Ast,
     cache: *const file_cache_mod.FileCache,
     root: Ast.TokenIndex,
     decl: Ast.TokenIndex,
     last: Ast.TokenIndex,
-) bool {
+) ?Ast.TokenIndex {
     const tags = tree.tokens.items(.tag);
-    const suffix = [_]std.zig.Token.Tag{ .period, .identifier, .period, .question_mark, .period, .identifier, .l_paren };
-    if (last - root < suffix.len or !std.mem.eql(std.zig.Token.Tag, tags[root + 1 ..][0..suffix.len], &suffix))
-        return false;
+    const payload: TokenSpan = fieldBuiltinSpan(tree, .{ .first = root, .last = root }) orelse dotted: {
+        if (last - root < 2 or tags[root + 1] != .period or tags[root + 2] != .identifier) return null;
+        break :dotted .{ .first = root, .last = root + 2 };
+    };
+    const suffix = [_]std.zig.Token.Tag{ .period, .question_mark, .period, .identifier, .l_paren };
+    if (last - payload.last < suffix.len or !std.mem.eql(std.zig.Token.Tag, tags[payload.last + 1 ..][0..suffix.len], &suffix))
+        return null;
 
-    const resolver = cache.zls orelse return false;
-    const binding = (resolver.analyser.lookupSymbolGlobal(resolver.handle, tree.tokenSlice(root), tree.tokenStart(root)) catch return false) orelse
-        return false;
-    if (binding.nameToken() != decl) return false;
+    const resolver = cache.zls orelse return null;
+    const binding = (resolver.analyser.lookupSymbolGlobal(resolver.handle, tree.tokenSlice(root), tree.tokenStart(root)) catch return null) orelse
+        return null;
+    if (binding.nameToken() != decl) return null;
 
-    for (tree.nodes.items(.tag), tree.nodes.items(.main_token), 0..) |tag, main, i| {
-        if (tag != .field_access or main != root + 5) continue;
-        const method: Ast.Node.Index = @fromBackingInt(@intCast(i));
-        if (tree.firstToken(method) != root) continue;
-        const unwrap = tree.nodeData(method).node_and_token[0];
-        if (tree.nodeTag(unwrap) != .unwrap_optional) return false;
-        const field = tree.nodeData(unwrap).node_and_token[0];
-        if (tree.nodeTag(field) != .field_access) return false;
-        const local = tree.nodeData(field).node_and_token[0];
-        if (tree.nodeTag(local) != .identifier) return false;
-        const local_type = (resolver.analyser.resolveTypeOfNode(.of(local, resolver.handle)) catch return false) orelse return false;
-        if (local_type.is_type_val or local_type.data != .container) return false;
-        const field_type = (resolver.analyser.resolveTypeOfNode(.of(field, resolver.handle)) catch return false) orelse return false;
-        if (field_type.data != .optional or field_type.data.optional.data != .container) return false;
-        const callee = (resolver.analyser.resolveTypeOfNode(.of(method, resolver.handle)) catch return false) orelse return false;
-        return callee.data == .function and callee.data.function.parameters.len > 0 and
-            callee.data.function.parameters[0].type.data == .pointer;
-    }
-    return false;
+    const method = fieldAccessNode(tree, payload.first, payload.last + 3) orelse return null;
+    const unwrap = tree.nodeData(method).node_and_token[0];
+    if (tree.nodeTag(unwrap) != .unwrap_optional) return null;
+    const field = tree.nodeData(unwrap).node_and_token[0];
+    const local = fieldOperand(tree, field) orelse return null;
+    if (tree.nodeTag(local) != .identifier) return null;
+    const local_type = (resolver.analyser.resolveTypeOfNode(.of(local, resolver.handle)) catch return null) orelse return null;
+    if (local_type.is_type_val or local_type.data != .container) return null;
+    const field_type = (resolver.analyser.resolveTypeOfNode(.of(field, resolver.handle)) catch return null) orelse return null;
+    if (field_type.data != .optional or field_type.data.optional.data != .container) return null;
+    const callee = (resolver.analyser.resolveTypeOfNode(.of(method, resolver.handle)) catch return null) orelse return null;
+    if (callee.data != .function or callee.data.function.parameters.len == 0 or
+        callee.data.function.parameters[0].type.data != .pointer) return null;
+    return payload.first;
 }
 
-fn chainMayBorrowReceiver(
+/// Follow a receiver chain from its root to a method call that may borrow it.
+/// `@field(base, "name")` is the same step as `base.name`, but it encloses its
+/// base, so the chain then starts at the builtin. Returns the first token of
+/// the chain.
+fn chainReceiverBorrow(
     tree: *const Ast,
     cache: *const file_cache_mod.FileCache,
     root: Ast.TokenIndex,
     start: Ast.TokenIndex,
     last: Ast.TokenIndex,
-) bool {
+) ?Ast.TokenIndex {
     const tags = tree.tokens.items(.tag);
+    var first = root;
     var t = start;
     while (t + 2 <= last) {
         switch (tags[t]) {
             .period => {
                 if (tags[t + 1] != .identifier) break;
-                if (tags[t + 2] == .l_paren and !callDoesNotBorrowReceiver(tree, cache, root, t))
-                    return true;
+                if (tags[t + 2] == .l_paren and !callDoesNotBorrowReceiver(tree, cache, first, t) and
+                    !(tags[first] == .builtin and receiverCrossesPointer(tree, cache, first, t)))
+                    return first;
                 t += 2;
             },
             .l_bracket => {
-                const end = indexedArrayReceiverEnd(tree, cache, root, t) orelse break;
+                const end = indexedArrayReceiverEnd(tree, cache, first, t) orelse break;
                 t = end + 1;
+            },
+            .comma => {
+                const field = fieldBuiltinSpan(tree, .{ .first = first, .last = t - 1 }) orelse break;
+                first = field.first;
+                t = field.last + 1;
             },
             else => break,
         }
     }
-    return false;
+    return null;
+}
+
+const TokenSpan = struct { first: Ast.TokenIndex, last: Ast.TokenIndex };
+
+/// The span of `@field(base, "name")`, given the span of `base`. A name with
+/// an escape sequence is not matched, because the resolver does not decode it.
+fn fieldBuiltinSpan(tree: *const Ast, base: TokenSpan) ?TokenSpan {
+    const tags = tree.tokens.items(.tag);
+    if (base.first < 2 or tags[base.first - 1] != .l_paren or tags[base.first - 2] != .builtin) return null;
+    if (!std.mem.eql(u8, tree.tokenSlice(base.first - 2), "@field")) return null;
+    if (tags[base.last + 1] != .comma or tags[base.last + 2] != .string_literal) return null;
+    if (std.mem.findScalar(u8, tree.tokenSlice(base.last + 2), '\\') != null) return null;
+    var end = base.last + 3;
+    if (tags[end] == .comma) end += 1;
+    return if (tags[end] == .r_paren) .{ .first = base.first - 2, .last = end } else null;
+}
+
+/// The base of `base.name` or `@field(base, "name")`.
+fn fieldOperand(tree: *const Ast, node: Ast.Node.Index) ?Ast.Node.Index {
+    if (tree.nodeTag(node) == .field_access) return tree.nodeData(node).node_and_token[0];
+    var buf: [2]Ast.Node.Index = undefined;
+    const params = tree.builtinCallParams(&buf, node) orelse return null;
+    if (params.len != 2 or tree.nodeTag(params[1]) != .string_literal) return null;
+    return if (std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "@field")) params[0] else null;
+}
+
+fn fieldAccessNode(tree: *const Ast, first: Ast.TokenIndex, dot: Ast.TokenIndex) ?Ast.Node.Index {
+    for (tree.nodes.items(.tag), tree.nodes.items(.main_token), 0..) |tag, main, i| {
+        if (tag != .field_access or main != dot) continue;
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        if (tree.firstToken(node) == first) return node;
+    }
+    return null;
+}
+
+/// A field, array element or captured payload that holds a pointer leads to
+/// storage outside the local.
+fn receiverCrossesPointer(
+    tree: *const Ast,
+    cache: *const file_cache_mod.FileCache,
+    first: Ast.TokenIndex,
+    dot: Ast.TokenIndex,
+) bool {
+    const resolver = cache.zls orelse return false;
+    const method = fieldAccessNode(tree, first, dot) orelse return false;
+    var node = tree.nodeData(method).node_and_token[0];
+    while (true) {
+        const tag = tree.nodeTag(node);
+        // A capture is itself a pointer, but to the local's own storage.
+        if (tag == .identifier or tag == .grouped_expression) return false;
+        if (resolver.analyser.resolveTypeOfNode(.of(node, resolver.handle)) catch null) |ty| {
+            switch (ty.data) {
+                .pointer => return true,
+                // A type chosen at comptime resolves to all of its branches.
+                .either => |branches| for (branches) |branch| {
+                    if (branch.type_data == .pointer) return true;
+                },
+                else => {},
+            }
+        }
+        node = if (tag == .array_access)
+            tree.nodeData(node).node_and_node[0]
+        else
+            fieldOperand(tree, node) orelse return false;
+    }
 }
 
 fn indexedArrayReceiverEnd(
@@ -387,12 +463,12 @@ fn captureMayEscape(
         const next = tags[receiver.last + 1];
         if (next != .period and next != .period_asterisk) return true;
         const start = receiver.last + 1 + @as(Ast.TokenIndex, @intFromBool(next == .period_asterisk));
-        if (chainMayBorrowReceiver(tree, cache, receiver.first, start, last)) return true;
+        if (chainReceiverBorrow(tree, cache, receiver.first, start, last) != null) return true;
     }
     return false;
 }
 
-fn groupedIdentifierSpan(tree: *const Ast, identifier: Ast.TokenIndex, last: Ast.TokenIndex) struct { first: Ast.TokenIndex, last: Ast.TokenIndex } {
+fn groupedIdentifierSpan(tree: *const Ast, identifier: Ast.TokenIndex, last: Ast.TokenIndex) TokenSpan {
     const tags = tree.tokens.items(.tag);
     var first = identifier;
     var end = identifier;
@@ -437,19 +513,14 @@ fn callDoesNotBorrowReceiver(
     dot: Ast.TokenIndex,
 ) bool {
     const resolver = cache.zls orelse return false;
-    for (tree.nodes.items(.tag), tree.nodes.items(.main_token), 0..) |tag, main, index| {
-        if (tag != .field_access or main != dot) continue;
-        const node: Ast.Node.Index = @fromBackingInt(@intCast(index));
-        if (tree.firstToken(node) != root) continue;
-        const resolved = (resolver.analyser.resolveTypeOfNode(.of(node, resolver.handle)) catch return false) orelse
-            return false;
-        return switch (resolved.data) {
-            .pointer => |ptr| ptr.elem_ty.isFunc(),
-            .function => |function| function.parameters.len > 0 and function.parameters[0].type.data == .container,
-            else => false,
-        };
-    }
-    return false;
+    const node = fieldAccessNode(tree, root, dot) orelse return false;
+    const resolved = (resolver.analyser.resolveTypeOfNode(.of(node, resolver.handle)) catch return false) orelse
+        return false;
+    return switch (resolved.data) {
+        .pointer => |ptr| ptr.elem_ty.isFunc(),
+        .function => |function| function.parameters.len > 0 and function.parameters[0].type.data == .container,
+        else => false,
+    };
 }
 
 /// True iff the anonymous literal at `period_tok` (`.` followed by `{`)
@@ -837,6 +908,114 @@ test "tagged-union-payload-early-exit: optional unwrap preserves inline receiver
             "}\n";
         var resolver: resolver_mod.TypeResolver = undefined;
         try resolver.init(&ctx, gpa, "/" ++ case.name ++ ".zig", src);
+        defer resolver.deinit();
+        const tree = &resolver.handle.tree;
+        try std.testing.expectEqual(0, tree.errors.len);
+        var cache = file_cache_mod.FileCache.init(gpa, tree);
+        defer cache.deinit();
+        cache.setZls(&resolver);
+        var problems: std.ArrayListUnmanaged(Problem) = .empty;
+        defer testing.freeProblems(gpa, &problems);
+        try check(gpa, tree, &cache, &config_mod.Default, &problems);
+        try std.testing.expectEqual(case.count, problems.items.len);
+    }
+}
+
+test "tagged-union-payload-early-exit: @field with a literal name matches the dotted receiver (#65)" {
+    const resolver_mod = @import("../../type_resolver.zig");
+    const gpa = std.testing.allocator;
+    var ctx: resolver_mod.TypeContext = undefined;
+    try ctx.init(gpa, std.testing.io);
+    defer ctx.deinit();
+
+    const prelude =
+        \\const Cell = struct {
+        \\    value: u32 = 1,
+        \\    fn register(self: *Cell, slot: *Slot) void { slot.cell = self; }
+        \\    fn read(self: Cell) u32 { return self.value; }
+        \\};
+        \\const Slot = struct { cell: ?*Cell = null };
+        \\const Payload = struct {
+        \\    cell: Cell = .{},
+        \\    cells: [2]struct { cell: Cell },
+        \\    shared: *Cell,
+        \\    fn register(self: *Payload, slot: *Slot) void { slot.cell = &self.cell; }
+        \\};
+        \\const State = union(enum) { active: Payload, cells: [2]Cell, maybe: ?Cell, shared: *Cell, slice: []Cell, done: u32,
+        \\    pointers: [2]*Cell, holders: [2]*Payload, grid: [2][2]*Cell, box: Box(*Cell), picked: [2]Pick(true), holder: *Payload,
+        \\    array_pointer: *[2]Payload, slices: [2][]Payload, maybe_pointer: ?*Cell, maybe_pointers: [2]?*Cell,
+        \\    values: [2]Payload, value_grid: [2][2]Cell, value_box: Box(Cell),
+        \\};
+        \\fn Box(comptime T: type) type { return struct { items: [2]T }; }
+        \\fn Pick(comptime pointer: bool) type { return if (pointer) *Cell else Cell; }
+        \\const Owner = struct { state: State };
+        \\fn next() !u32 { return error.Failed; }
+        \\
+    ;
+    const cases = [_]struct { body: []const u8, after: bool = false, count: usize }{
+        .{ .body = "@field(state, \"active\").register(slot);", .count = 1 },
+        .{ .body = "@field(state, \"active\",).register(slot);", .count = 1 },
+        .{ .body = "@field(state, \"active\").cell.register(slot);", .count = 1 },
+        .{ .body = "@field(state.active, \"cell\").register(slot);", .count = 1 },
+        .{ .body = "@field(@field(state, \"active\"), \"cell\").register(slot);", .count = 1 },
+        .{ .body = "@field((state), \"active\").register(slot);", .count = 1 },
+        .{ .body = "@field(state, \"cells\")[i].register(slot);", .count = 1 },
+        .{ .body = "@field(state, \"maybe\").?.register(slot);", .count = 1 },
+        .{ .body = "switch (state) { .active => |*p| @field(p.*, \"cell\").register(slot), else => {} }", .count = 1 },
+        .{ .body = "@field(state, \"values\")[i].cell.register(slot);", .count = 1 },
+        .{ .body = "@field(state.values[i], \"cell\").register(slot);", .count = 1 },
+        .{ .body = "@field(state, \"value_grid\")[i][i].register(slot);", .count = 1 },
+        .{ .body = "@field(state.value_box, \"items\")[i].register(slot);", .count = 1 },
+        .{ .body = "switch (state) { .values => |*p| @field(p.*[i], \"cell\").register(slot), else => {} }", .count = 1 },
+        .{ .body = "switch (state) { .active => |*p| @field((p).cells[i], \"cell\").register(slot), else => {} }", .count = 1 },
+        // The early exit happens before these calls.
+        .{ .body = "@field(state, \"active\").register(slot);", .after = true, .count = 0 },
+        .{ .body = "@field(state.active, \"cell\").register(slot);", .after = true, .count = 0 },
+        .{ .body = "@field(state, \"maybe\").?.register(slot);", .after = true, .count = 0 },
+        // By-value receivers.
+        .{ .body = "_ = @field(state.active, \"cell\").read();", .count = 0 },
+        .{ .body = "_ = @field(state, \"cells\")[i].read();", .count = 0 },
+        .{ .body = "_ = @field(state, \"maybe\").?.read();", .count = 0 },
+        // Storage outside the local.
+        .{ .body = "@field(state, \"shared\").register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"active\").shared.register(slot);", .count = 0 },
+        .{ .body = "@field(state.active, \"shared\").register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"slice\")[i].register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"pointers\")[i].register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"holders\")[i].cell.register(slot);", .count = 0 },
+        .{ .body = "@field(state.holders[i], \"cell\").register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"grid\")[i][i].register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"box\").items[i].register(slot);", .count = 0 },
+        .{ .body = "@field(state.box, \"items\")[i].register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"picked\")[i].register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"array_pointer\")[i].cell.register(slot);", .count = 0 },
+        .{ .body = "@field(state.slices[i][i], \"cell\").register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"maybe_pointer\").?.register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"maybe_pointers\")[i].?.register(slot);", .count = 0 },
+        .{ .body = "switch (state) { .holder => |*p| @field(p.*, \"cell\").register(slot), else => {} }", .count = 0 },
+        .{ .body = "switch (state) { .holders => |*p| @field(p.*[i], \"cell\").register(slot), else => {} }", .count = 0 },
+        // A name with an escape sequence.
+        .{ .body = "_ = @field(state.active, \"c\\x65ll\").read();", .count = 0 },
+        // Names that are not string literals, and other roots.
+        .{ .body = "const name = \"active\"; @field(state, name).register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"act\" ++ \"ive\").register(slot);", .count = 0 },
+        .{ .body = "@field(owner.state, \"active\").register(slot);", .count = 0 },
+        .{ .body = "@field(@field(owner, \"state\"), \"active\").register(slot);", .count = 0 },
+        .{ .body = "@field(other, \"active\").register(slot);", .count = 0 },
+        .{ .body = "{ var state: State = owner.state; @field(state, \"active\").register(slot); }", .count = 0 },
+    };
+    inline for (cases, 0..) |case, n| {
+        errdefer std.debug.print("case: {s}\n", .{case.body});
+        const assignment = "    state = .{ .done = try next() };\n";
+        const src: [:0]const u8 = prelude ++
+            "fn update(slot: *Slot, owner: *Owner, other: *State, i: usize) !void {\n" ++
+            "    var state: State = owner.state;\n" ++
+            (if (case.after) assignment else "") ++
+            "    " ++ case.body ++ "\n" ++
+            (if (case.after) "" else assignment) ++
+            "}\n";
+        var resolver: resolver_mod.TypeResolver = undefined;
+        try resolver.init(&ctx, gpa, std.fmt.comptimePrint("/field-{d}.zig", .{n}), src);
         defer resolver.deinit();
         const tree = &resolver.handle.tree;
         try std.testing.expectEqual(0, tree.errors.len);
