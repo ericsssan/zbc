@@ -121,3 +121,33 @@ pub fn indexedManyPointerReceiver(items: [*]Payload, i: usize, out: **const u32,
     state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
     return state.result;
 }
+
+pub fn fieldBuiltinPointerReceiver(out: **const u32, compute: *const fn () anyerror!u32) !u32 {
+    var state: State = .{ .ready = .{} };
+    out.* = @field(state, "ready").borrow();
+    state = .{ .result = try compute() }; // zbc-expect: tagged-union-payload-early-exit
+    return state.result;
+}
+
+pub fn fieldBuiltinValueReceiver(compute: *const fn () anyerror!u32) !u32 {
+    var state: State = .{ .ready = .{} };
+    const before = @field(state, "ready").len();
+    state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
+    return before + state.result;
+}
+
+const NestedState = union(enum) { ready: struct { inner: Payload, shared: *const Payload }, result: u32 };
+
+pub fn fieldBuiltinMixedReceiver(shared: *const Payload, out: **const u32, compute: *const fn () anyerror!u32) !u32 {
+    var state: NestedState = .{ .ready = .{ .inner = .{}, .shared = shared } };
+    out.* = @field(state.ready, "inner").borrow();
+    state = .{ .result = try compute() }; // zbc-expect: tagged-union-payload-early-exit
+    return state.result;
+}
+
+pub fn fieldBuiltinSharedReceiver(shared: *const Payload, out: **const u32, compute: *const fn () anyerror!u32) !u32 {
+    var state: NestedState = .{ .ready = .{ .inner = .{}, .shared = shared } };
+    out.* = @field(state, "ready").shared.borrow();
+    state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
+    return state.result;
+}

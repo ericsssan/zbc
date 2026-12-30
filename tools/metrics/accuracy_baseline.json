@@ -4,15 +4,15 @@
   ],
   "files": 41,
   "labels": {
-    "expect": 73,
-    "expect_not": 108
+    "expect": 75,
+    "expect_not": 110
   },
   "overall": {
-    "tp": 71,
+    "tp": 73,
     "fp": 0,
     "fn": 2,
     "precision": 1.0,
-    "recall": 0.9726
+    "recall": 0.9733
   },
   "rules": {
     "aliased-heap-dupe": {
@@ -240,7 +240,7 @@
       "recall": 1.0
     },
     "tagged-union-payload-early-exit": {
-      "tp": 10,
+      "tp": 12,
       "fp": 0,
       "fn": 0,
       "precision": 1.0,
@@ -339,6 +339,8 @@
       "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:68",
       "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:82",
       "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:98",
+      "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:128",
+      "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:144",
       "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_payload_early_exit.zig:35",
       "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_switch_pointer_capture.zig:22",
       "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_switch_pointer_capture.zig:42",
@@ -422,6 +424,8 @@
     "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:68": "631db2473d1a",
     "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:82": "5349ad8c7502",
     "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:98": "5866e7c38d94",
+    "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:128": "4f90ea18c2e1",
+    "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_local_receivers.zig:144": "39b637579266",
     "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_payload_early_exit.zig:35": "78e2d8b351f2",
     "tagged-union-retag-with-old-payload-read\ttest/fixtures/tagged_union_retag_with_old_payload_read.zig:20": "819e1866394c",
     "tagged-union-payload-early-exit\ttest/fixtures/tagged_union_switch_pointer_capture.zig:22": "c2c54e075e89",
