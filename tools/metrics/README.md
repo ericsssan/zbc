@@ -300,7 +300,7 @@ old numbers won't be caught.
 
 | | TP | FP | FN | precision | recall |
 |---|---:|---:|---:|---:|---:|
-| overall | 71 | 0 | 2 | 100.0% | 97.3% |
+| overall | 73 | 0 | 2 | 100.0% | 97.3% |
 
 Both FNs are `partial-union-write`, where the half-written union is read
 by another function.

@@ -84,11 +84,13 @@ resolve.value = .{ .err = msg };
   the rule requires a bare local value, a resolved inline optional container
   field, and a resolved method with a pointer receiver. In these receiver
   chains, `@field(x, "payload")` with a string literal name counts as
-  `x.payload`, also when the two forms are mixed. A chain with `@field` that
-  goes through a field resolved as a pointer is not an escape, because the
-  receiver is then outside the local. Explicit address-taking,
-  including `&x` and `&(x.payload.field)`, also counts even
-  when the address is passed to a function-pointer field callback. For
+  `x.payload`, also when the two forms are mixed. The rule does not match a
+  name with an escape sequence. A chain with `@field` that goes through a
+  field, array element or captured payload that can resolve to a pointer is not
+  an escape, because the receiver is then outside the local. Explicit
+  address-taking in the dotted form, such as `&x` and `&(x.payload.field)`, also
+  counts even when the address is passed to a function-pointer field callback.
+  An address taken with `&@field(x, "payload")` is not tracked. For
   `switch (x)` with a bare local identifier `x` as its operand, an arm's
   `|*payload|` capture can also expose the local's storage when the arm passes
   or stores the pointer or calls a method with a pointer receiver. Reading a

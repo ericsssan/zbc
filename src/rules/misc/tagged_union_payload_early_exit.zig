@@ -326,12 +326,14 @@ fn chainReceiverBorrow(
 
 const TokenSpan = struct { first: Ast.TokenIndex, last: Ast.TokenIndex };
 
-/// The span of `@field(base, "name")`, given the span of `base`.
+/// The span of `@field(base, "name")`, given the span of `base`. A name with
+/// an escape sequence is not matched, because the resolver does not decode it.
 fn fieldBuiltinSpan(tree: *const Ast, base: TokenSpan) ?TokenSpan {
     const tags = tree.tokens.items(.tag);
     if (base.first < 2 or tags[base.first - 1] != .l_paren or tags[base.first - 2] != .builtin) return null;
     if (!std.mem.eql(u8, tree.tokenSlice(base.first - 2), "@field")) return null;
     if (tags[base.last + 1] != .comma or tags[base.last + 2] != .string_literal) return null;
+    if (std.mem.findScalar(u8, tree.tokenSlice(base.last + 2), '\\') != null) return null;
     var end = base.last + 3;
     if (tags[end] == .comma) end += 1;
     return if (tags[end] == .r_paren) .{ .first = base.first - 2, .last = end } else null;
@@ -355,7 +357,8 @@ fn fieldAccessNode(tree: *const Ast, first: Ast.TokenIndex, dot: Ast.TokenIndex)
     return null;
 }
 
-/// A field that holds a pointer leads to storage outside the local.
+/// A field, array element or captured payload that holds a pointer leads to
+/// storage outside the local.
 fn receiverCrossesPointer(
     tree: *const Ast,
     cache: *const file_cache_mod.FileCache,
@@ -366,15 +369,23 @@ fn receiverCrossesPointer(
     const method = fieldAccessNode(tree, first, dot) orelse return false;
     var node = tree.nodeData(method).node_and_token[0];
     while (true) {
-        if (tree.nodeTag(node) == .array_access) {
-            node = tree.nodeData(node).node_and_node[0];
-            continue;
-        }
-        const base = fieldOperand(tree, node) orelse return false;
+        const tag = tree.nodeTag(node);
+        // A capture is itself a pointer, but to the local's own storage.
+        if (tag == .identifier or tag == .grouped_expression) return false;
         if (resolver.analyser.resolveTypeOfNode(.of(node, resolver.handle)) catch null) |ty| {
-            if (ty.data == .pointer) return true;
+            switch (ty.data) {
+                .pointer => return true,
+                // A type chosen at comptime resolves to all of its branches.
+                .either => |branches| for (branches) |branch| {
+                    if (branch.type_data == .pointer) return true;
+                },
+                else => {},
+            }
         }
-        node = base;
+        node = if (tag == .array_access)
+            tree.nodeData(node).node_and_node[0]
+        else
+            fieldOperand(tree, node) orelse return false;
     }
 }
 
@@ -926,10 +937,17 @@ test "tagged-union-payload-early-exit: @field with a literal name matches the do
         \\const Slot = struct { cell: ?*Cell = null };
         \\const Payload = struct {
         \\    cell: Cell = .{},
+        \\    cells: [2]struct { cell: Cell },
         \\    shared: *Cell,
         \\    fn register(self: *Payload, slot: *Slot) void { slot.cell = &self.cell; }
         \\};
-        \\const State = union(enum) { active: Payload, cells: [2]Cell, maybe: ?Cell, shared: *Cell, slice: []Cell, done: u32 };
+        \\const State = union(enum) { active: Payload, cells: [2]Cell, maybe: ?Cell, shared: *Cell, slice: []Cell, done: u32,
+        \\    pointers: [2]*Cell, holders: [2]*Payload, grid: [2][2]*Cell, box: Box(*Cell), picked: [2]Pick(true), holder: *Payload,
+        \\    array_pointer: *[2]Payload, slices: [2][]Payload, maybe_pointer: ?*Cell, maybe_pointers: [2]?*Cell,
+        \\    values: [2]Payload, value_grid: [2][2]Cell, value_box: Box(Cell),
+        \\};
+        \\fn Box(comptime T: type) type { return struct { items: [2]T }; }
+        \\fn Pick(comptime pointer: bool) type { return if (pointer) *Cell else Cell; }
         \\const Owner = struct { state: State };
         \\fn next() !u32 { return error.Failed; }
         \\
@@ -944,6 +962,12 @@ test "tagged-union-payload-early-exit: @field with a literal name matches the do
         .{ .body = "@field(state, \"cells\")[i].register(slot);", .count = 1 },
         .{ .body = "@field(state, \"maybe\").?.register(slot);", .count = 1 },
         .{ .body = "switch (state) { .active => |*p| @field(p.*, \"cell\").register(slot), else => {} }", .count = 1 },
+        .{ .body = "@field(state, \"values\")[i].cell.register(slot);", .count = 1 },
+        .{ .body = "@field(state.values[i], \"cell\").register(slot);", .count = 1 },
+        .{ .body = "@field(state, \"value_grid\")[i][i].register(slot);", .count = 1 },
+        .{ .body = "@field(state.value_box, \"items\")[i].register(slot);", .count = 1 },
+        .{ .body = "switch (state) { .values => |*p| @field(p.*[i], \"cell\").register(slot), else => {} }", .count = 1 },
+        .{ .body = "switch (state) { .active => |*p| @field((p).cells[i], \"cell\").register(slot), else => {} }", .count = 1 },
         // The early exit happens before these calls.
         .{ .body = "@field(state, \"active\").register(slot);", .after = true, .count = 0 },
         .{ .body = "@field(state.active, \"cell\").register(slot);", .after = true, .count = 0 },
@@ -957,6 +981,21 @@ test "tagged-union-payload-early-exit: @field with a literal name matches the do
         .{ .body = "@field(state, \"active\").shared.register(slot);", .count = 0 },
         .{ .body = "@field(state.active, \"shared\").register(slot);", .count = 0 },
         .{ .body = "@field(state, \"slice\")[i].register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"pointers\")[i].register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"holders\")[i].cell.register(slot);", .count = 0 },
+        .{ .body = "@field(state.holders[i], \"cell\").register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"grid\")[i][i].register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"box\").items[i].register(slot);", .count = 0 },
+        .{ .body = "@field(state.box, \"items\")[i].register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"picked\")[i].register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"array_pointer\")[i].cell.register(slot);", .count = 0 },
+        .{ .body = "@field(state.slices[i][i], \"cell\").register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"maybe_pointer\").?.register(slot);", .count = 0 },
+        .{ .body = "@field(state, \"maybe_pointers\")[i].?.register(slot);", .count = 0 },
+        .{ .body = "switch (state) { .holder => |*p| @field(p.*, \"cell\").register(slot), else => {} }", .count = 0 },
+        .{ .body = "switch (state) { .holders => |*p| @field(p.*[i], \"cell\").register(slot), else => {} }", .count = 0 },
+        // A name with an escape sequence.
+        .{ .body = "_ = @field(state.active, \"c\\x65ll\").read();", .count = 0 },
         // Names that are not string literals, and other roots.
         .{ .body = "const name = \"active\"; @field(state, name).register(slot);", .count = 0 },
         .{ .body = "@field(state, \"act\" ++ \"ive\").register(slot);", .count = 0 },
