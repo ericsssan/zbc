@@ -167,6 +167,11 @@ const join_cases = [_]JoinCase{
     .{ .expr = "a.n orelse null", .type = "?u8" },
     .{ .expr = "a.n orelse error.A", .type = "error{A}!u8" },
     .{ .expr = "a.oa2 orelse a.oa3", .type = null },
+    // The right side has branches, and the engine does not resolve one of them.
+    .{ .expr = "a.n orelse (if (a.c) a.n else @max(a.st.x, a.xs[0]))", .type = null },
+    .{ .expr = "a.n orelse switch (a.k) { .a => a.n, else => @max(a.st.x, a.xs[0]) }", .type = null },
+    .{ .expr = "a.eu catch b: { if (a.c) break :b a.n; break :b @max(a.st.x, a.xs[0]); }", .type = null },
+    .{ .expr = "a.n orelse @max(a.st.x, a.xs[0])", .type = "u8" },
     .{ .expr = "a.ost orelse S{ .x = 1 }", .type = "S" },
     .{ .expr = "a.os orelse &.{}", .type = "[]const u8" },
     .{ .expr = "a.ofp orelse (if (a.c) a.fp else null)", .type = "?*const fn () void" },
@@ -214,8 +219,8 @@ test "joined branch types match @TypeOf" {
     var failed: usize = 0;
     for (tree.nodes.items(.tag), 0..) |tag, i| {
         if (tag != .builtin_call_two) continue;
-        if (!std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(@enumFromInt(i))), "@TypeOf")) continue;
-        const operand = tree.nodeData(@enumFromInt(i)).opt_node_and_opt_node[0].unwrap().?;
+        if (!std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(@fromBackingInt(@intCast(i)))), "@TypeOf")) continue;
+        const operand = tree.nodeData(@fromBackingInt(@intCast(i))).opt_node_and_opt_node[0].unwrap().?;
         const case = join_cases[next];
         next += 1;
         const joined = try r.analyser.resolveTypeOfNode(.of(operand, r.handle));
@@ -232,34 +237,62 @@ test "joined branch types match @TypeOf" {
     try std.testing.expectEqual(0, failed);
 }
 
-test "deeply nested joins do not exhaust the stack" {
+fn expectDeclTypes(src: [:0]const u8, names: []const []const u8, want: ?[]const u8) !void {
     const gpa = std.testing.allocator;
-    const depth = 400;
-    const cases = .{
-        .{ "a orelse (", "1", ")" },
-        .{ "a catch (", "1", ")" },
-        .{ "if (c) 1 else (", "1", ")" },
-        .{ "l: while (c) { break :l ", "1", "; } else 2" },
-    };
-    inline for (cases) |case| {
-        var text: std.Io.Writer.Allocating = .init(gpa);
-        defer text.deinit();
-        try text.writer.writeAll("var c = true;\nvar a: anyerror!u8 = 1;\nconst t = ");
-        try text.writer.splatBytesAll(case[0], depth);
-        try text.writer.writeAll(case[1]);
-        try text.writer.splatBytesAll(case[2], depth);
-        try text.writer.writeAll(";\n");
-        const src = try text.toOwnedSliceSentinel(0);
-        defer gpa.free(src);
-        var ctx: ManagedContext = .{};
-        ctx.tryInit(gpa, std.testing.io);
-        defer ctx.deinit();
-        var resolver: ManagedResolver = .{};
-        resolver.tryInit(ctx.get().?, gpa, "/zbc-deep-joins.zig", src);
-        defer resolver.deinit();
-        const r = resolver.get().?;
-        try std.testing.expectEqual(0, r.handle.tree.errors.len);
-        const decls = r.handle.tree.rootDecls();
-        _ = try r.analyser.resolveTypeOfNode(.of(decls[decls.len - 1], r.handle));
+    var ctx: ManagedContext = .{};
+    ctx.tryInit(gpa, std.testing.io);
+    defer ctx.deinit();
+    var resolver: ManagedResolver = .{};
+    resolver.tryInit(ctx.get().?, gpa, "/zbc-decl-types.zig", src);
+    defer resolver.deinit();
+    const r = resolver.get().?;
+    const tree = &r.handle.tree;
+    try std.testing.expectEqual(0, tree.errors.len);
+    for (names) |name| {
+        const decl = for (tree.rootDecls()) |decl| {
+            const var_decl = tree.fullVarDecl(decl) orelse continue;
+            if (std.mem.eql(u8, tree.tokenSlice(var_decl.ast.mut_token + 1), name)) break decl;
+        } else return error.TestUnexpectedResult;
+        const ty = try r.analyser.resolveTypeOfNode(.of(decl, r.handle)) orelse {
+            try std.testing.expectEqual(want, null);
+            continue;
+        };
+        try std.testing.expectEqualStrings(want orelse "unknown", try ty.stringifyTypeOf(&r.analyser, .{ .truncate_container_decls = true }));
     }
+}
+
+test "long chains give their type in either order" {
+    const src = comptime blk: {
+        @setEvalBranchQuota(10_000);
+        var text: []const u8 =
+            \\const A = struct { x: u8, fn next(a: A) A { return a; } };
+            \\var a: A = undefined;
+            \\const x0: u8 = 1;
+            \\const T0 = u8;
+            \\
+        ;
+        var methods: []const u8 = "a";
+        for (1..61) |i| {
+            text = text ++ std.fmt.comptimePrint("const x{d} = x{d};\nconst T{d} = T{d};\n", .{ i, i - 1, i, i - 1 });
+            methods = methods ++ ".next()";
+        }
+        break :blk text ++ "const m = " ++ methods ++ ".x;\nconst t: @TypeOf(" ++ methods ++ ".x) = 1;\nvar v: T60 = 1;\n";
+    };
+    try expectDeclTypes(src, &.{ "x60", "x30", "x1", "m", "t", "v" }, "u8");
+    try expectDeclTypes(src, &.{ "v", "t", "m", "x1", "x30", "x60" }, "u8");
+}
+
+test "an unknown join stays unknown through a declaration" {
+    const src =
+        \\var c = true;
+        \\var x: u8 = 1;
+        \\var o: ?u8 = 1;
+        \\const join = if (c) o else @max(x, x);
+        \\const value = o orelse join;
+        \\const again = o orelse join;
+        \\const typed: @TypeOf(join) = 1;
+        \\
+    ;
+    try expectDeclTypes(src, &.{ "join", "value", "again", "typed" }, null);
+    try expectDeclTypes(src, &.{ "typed", "again", "value", "join" }, null);
 }
