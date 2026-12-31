@@ -11,20 +11,22 @@ All notable changes to this project are documented here. Versions follow [Semant
   `zbc --enable=index-minus-one-without-zero-guard src/` separately to run
   both. The library's default `Config` also omits the rule, and the
   `zig build` self-scan follows the default CLI rule set.
-- Code that clears a container after a length check and fills it again can now
-  get a `divmod-by-len-without-nonempty-guard` warning although it is safe.
-- A file in newer Zig syntax that the parser rejects now fails the run with
-  `parse-error`.
+- Code that shrinks a container after a length check (for example clears it and
+  fills it again, or passes `&` of it to a function) can now get a
+  `divmod-by-len-without-nonempty-guard` error although it is safe.
+- A file using syntax newer than Zig 0.17.0 that the parser rejects now fails
+  the run with `parse-error`.
 
 ### Fixed
 
-- zbc no longer panics when the branches of a `switch` or `if` are optional
-  pointers to arrays of different lengths, as in
-  `.a => if (c) null else "yes", .b => if (c) null else "maybe"`. One such
-  expression ended the whole run. The type of joined branches now follows Zig's
-  rules for optionals, error unions and sentinels, and includes every `break` of
-  a labeled block or loop and the right side of `orelse` and `catch`. Where Zig
-  needs a declared type to join the branches, the type is unknown.
+- zbc no longer panics when it joins two different optional single-item or
+  many-item pointer types, such as `?*u32` and `?*const u32`, or the branches in
+  `.a => if (c) null else "yes", .b => if (c) null else "maybe"`. In a Debug or
+  ReleaseSafe build one such expression ended the whole run; a ReleaseFast build
+  carried on unchecked. The type of joined branches now follows Zig's rules more
+  closely for optionals, error unions and sentinels, and includes every `break`
+  of a labeled block or loop and the right side of `orelse` and `catch`. Where
+  Zig needs a declared type to join the branches, the type is unknown.
 - The accuracy baseline gate uses the base revision's comparator, requires
   separate approval for gate changes and recall drops, and accepts a push
   trailer only when the pushed commits have no associated PR

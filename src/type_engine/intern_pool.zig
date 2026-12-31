@@ -2139,6 +2139,15 @@ pub fn resolvePeerTypes(ip: *InternPool, types: []const Index, target: std.Targe
                         continue;
                     }
 
+                    // [:0]const T and []T, [*:0]const T and [*]T
+                    if (candidate_info.flags.size == chosen_info.flags.size and
+                        (chosen_info.flags.size == .many or chosen_info.flags.size == .slice) and
+                        candidate_info.elem_type == chosen_info.elem_type)
+                    {
+                        if (candidate_info.sentinel != chosen_info.sentinel) chosen = try ip.withoutSentinel(chosen);
+                        continue; // `seen_const` adds the const
+                    }
+
                     // *[N]T and *[M]T
                     // Verify both are single-pointers to arrays.
                     // Keep the one whose element type can be coerced into.
@@ -2518,7 +2527,8 @@ const InMemoryCoercionResult = union(enum) {
 /// Joins two types when at least one is `noreturn`, `undefined`, `null`, an
 /// error set, an optional or an error union. The payloads are joined and
 /// wrapped again, with the error union outermost. Returns null when neither
-/// type is one of these, and `.none` when the payloads have no common type.
+/// type is one of these or both are error sets, and `.none` when the payloads
+/// have no common type.
 fn resolvePeerWrappers(ip: *InternPool, arena: Allocator, a: Index, b: Index, target: std.Target) Allocator.Error!?Index {
     var payloads = [2]Index{ a, b };
     var tags: [2]std.lang.TypeId = undefined;
@@ -2534,7 +2544,9 @@ fn resolvePeerWrappers(ip: *InternPool, arena: Allocator, a: Index, b: Index, ta
     for (&payloads, &sets, tags) |*payload, *set, tag| switch (tag) {
         .error_union => {
             const info = ip.indexToKey(payload.*).error_union_type;
-            set.* = info.error_set_type;
+            // The errors of an inferred set are not known here.
+            const known = info.error_set_type != .none and ip.zigTypeTag(info.error_set_type) == .error_set;
+            set.* = if (known) info.error_set_type else .none;
             payload.* = info.payload_type;
         },
         .error_set => std.mem.swap(Index, set, payload),
@@ -2545,8 +2557,7 @@ fn resolvePeerWrappers(ip: *InternPool, arena: Allocator, a: Index, b: Index, ta
         if (payload == .none) return .none;
         const set: Index = for (sets, 0..) |set, i| {
             if (set == .noreturn_type) break sets[1 - i];
-            // The errors of an inferred set are not known here.
-            if (set == .none or ip.zigTypeTag(set) != .error_set) break .none;
+            if (set == .none) break .none;
         } else try ip.errorSetMerge(sets[0], sets[1]);
         return try ip.get(.{ .error_union_type = .{ .error_set_type = set, .payload_type = payload } });
     }
@@ -2804,6 +2815,9 @@ fn coerceInMemoryAllowedErrorSets(
     if (dest_ty == src_ty) return .ok;
     if (dest_ty == .anyerror_type) return .ok;
     if (src_ty == .anyerror_type) return .from_anyerror;
+    if (ip.zigTypeTag(dest_ty) != .error_set or ip.zigTypeTag(src_ty) != .error_set) {
+        return .{ .no_match = .{ .actual = dest_ty, .wanted = src_ty } }; // as in `u8!u8`
+    }
 
     const dest_set_names = try ip.indexToKey(dest_ty).error_set_type.names.dupe(ip.gpa, ip);
     defer ip.gpa.free(dest_set_names);

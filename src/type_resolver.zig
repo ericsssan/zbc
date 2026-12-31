@@ -75,6 +75,7 @@ const join_prelude =
     \\const E = error{A};
     \\const F = error{B};
     \\const S = struct { x: u8 };
+    \\fn inferred(x: u8) !u8 { return if (x == 0) error.B else x; }
     \\const K = enum { a, b, c };
     \\const A = struct {
     \\    c: bool, d: bool, k: K, xs: []u8,
@@ -83,6 +84,9 @@ const join_prelude =
     \\    a2: *[2]u8, a3: *const [3]u8, a2z: *const [2:0]u8, oa2: ?*[2]u8, oa3: ?*[3]u8,
     \\    p: *u32, cp: *const u32, op: ?*u32, ocp: ?*const u32, om: ?[*]u32, cptr: [*c]u32,
     \\    st: S, ost: ?S, est: E!?S, ld: c_longdouble, ed: E!f64,
+    \\    ps: *S, pcs: *const S, ops: ?*S, eps: E!*S, epcs: E!*const S, ep: E!*u32,
+    \\    m1: [*]u8, mz: [*:0]const u8, fp: *const fn () void, ofp: ?*const fn () void,
+    \\    pp2: *[2]?*u8, pp3: *[3]?*u8, pp3z: *const [3:null]?*const u8,
     \\};
     \\
 ;
@@ -115,13 +119,29 @@ const join_cases = [_]JoinCase{
     .{ .expr = "if (a.c) a.op else a.om", .type = null },
     .{ .expr = "if (a.c) a.p else a.om", .type = null },
     .{ .expr = "if (a.c) a.op else a.os", .type = null },
+    .{ .expr = "if (a.c) @as([]const ?*[2]u8, &.{}) else @as([]const ?*const [3]u8, &.{})", .type = null },
+    .{ .expr = "if (a.c) a.z else a.a2", .type = "[]const u8" },
+    .{ .expr = "if (a.c) a.m else a.z", .type = "[]const u8" },
+    .{ .expr = "if (a.c) a.m1 else a.mz", .type = "[*]const u8" },
+    .{ .expr = "if (a.c) a.pp3 else a.pp3z", .type = "*const [3]?*const u8" },
+    .{ .expr = "if (a.c) a.pp2 else a.pp3z", .type = "[]const ?*const u8" },
+    // Pointers to a container keep the const of either side.
+    .{ .expr = "if (a.c) a.ps else a.pcs", .type = "*const S" },
+    .{ .expr = "b: { if (a.c) break :b a.ps; break :b a.pcs; }", .type = "*const S" },
+    .{ .expr = "if (a.c) a.pcs else a.ops", .type = "?*const S" },
+    .{ .expr = "if (a.c) a.eps else a.epcs", .type = "error{A}!*const S" },
+    .{ .expr = "a.ops orelse a.pcs", .type = "*const S" },
     // Error unions around optionals.
+    .{ .expr = "if (a.c) a.ep else a.op", .type = "error{A}!?*u32" },
     .{ .expr = "if (a.c) error.A else a.n", .type = "error{A}!?u8" },
     .{ .expr = "if (a.c) a.n else a.eu", .type = null },
     .{ .expr = "if (a.c) a.eu else null", .type = null },
     .{ .expr = "if (a.c) a.enu else null", .type = "error{A}!?u8" },
     .{ .expr = "if (a.c) a.est else null", .type = "error{A}!?S" },
     .{ .expr = "if (a.c) a.es else null", .type = null },
+    // Zig names the errors, `error{A,B}`; the engine keeps the set inferred.
+    .{ .expr = "if (a.c) inferred(1) else a.eu", .type = "!u8" },
+    .{ .expr = "if (a.c) inferred(1) else error.A", .type = "!u8" },
     // `undefined`, `noreturn` and comptime numbers.
     .{ .expr = "if (a.c) return else null", .type = "@TypeOf(null)" },
     .{ .expr = "if (a.c) undefined else a.op", .type = "?*u32" },
@@ -131,6 +151,16 @@ const join_cases = [_]JoinCase{
     // A tuple with comptime values, and a target-dependent float.
     .{ .expr = "if (a.c) null else &.{ 1, 2 }", .type = null },
     .{ .expr = "if (a.c) a.ld else a.ed", .type = null },
+    // A branch whose type is unknown, or has more than one candidate.
+    .{ .expr = "if (a.c) null else .{}", .type = null },
+    .{ .expr = "switch (a.k) { .a => error.A, else => .{} }", .type = null },
+    .{ .expr = "b: { if (a.c) break :b .{}; break :b null; }", .type = null },
+    .{ .expr = "for (a.xs) |x| { if (x == 1) break .{}; } else null", .type = null },
+    .{ .expr = "if (a.c) null else (if (a.d) a.op else a.os)", .type = null },
+    .{ .expr = "a.n orelse (if (a.d) a.op else a.os)", .type = null },
+    // Error unions whose set is no error set.
+    .{ .expr = "if (a.c) @as(*E!u8, undefined) else @as(*u8!u8, undefined)", .type = null },
+    .{ .expr = "b: { if (a.c) break :b @as(*noreturn!u8, undefined); break :b @as(*E!u8, undefined); }", .type = null },
     // `orelse` and `catch`.
     .{ .expr = "a.n orelse 1", .type = "u8" },
     .{ .expr = "a.n orelse return", .type = "u8" },
@@ -139,6 +169,11 @@ const join_cases = [_]JoinCase{
     .{ .expr = "a.oa2 orelse a.oa3", .type = null },
     .{ .expr = "a.ost orelse S{ .x = 1 }", .type = "S" },
     .{ .expr = "a.os orelse &.{}", .type = "[]const u8" },
+    .{ .expr = "a.ofp orelse (if (a.c) a.fp else null)", .type = "?*const fn () void" },
+    .{ .expr = "if (a.d) null else (a.ofp orelse (if (a.c) a.fp else null))", .type = "?*const fn () void" },
+    .{ .expr = "null orelse a.op", .type = "?*u32" },
+    .{ .expr = "null orelse a.s", .type = "[]const u8" },
+    .{ .expr = "error.A catch a.n", .type = "?u8" },
     .{ .expr = "a.eu catch 1", .type = "u8" },
     .{ .expr = "a.eu catch null", .type = "?u8" },
     .{ .expr = "a.eu catch |e| switch (e) { else => return }", .type = "u8" },
@@ -152,6 +187,9 @@ const join_cases = [_]JoinCase{
     .{ .expr = "for (a.xs) |x| { if (x == 1) break x; } else unreachable", .type = "u8" },
     .{ .expr = "while (a.c) { if (a.d) break \"aa\"; } else \"bbb\"", .type = "[:0]const u8" },
     .{ .expr = "l: while (a.c) { while (a.d) { break :l a.st; } } else null", .type = "?S" },
+    // Unlabeled breaks belong to the innermost loop.
+    .{ .expr = "l: while (a.c) { if (a.d) break a.op; while (a.c) { break :l null; } } else null", .type = "?*u32" },
+    .{ .expr = "while (a.c) while (a.d) {} else {} else 1", .type = "comptime_int" },
 };
 
 test "joined branch types match @TypeOf" {
@@ -176,6 +214,7 @@ test "joined branch types match @TypeOf" {
     var failed: usize = 0;
     for (tree.nodes.items(.tag), 0..) |tag, i| {
         if (tag != .builtin_call_two) continue;
+        if (!std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(@enumFromInt(i))), "@TypeOf")) continue;
         const operand = tree.nodeData(@enumFromInt(i)).opt_node_and_opt_node[0].unwrap().?;
         const case = join_cases[next];
         next += 1;
@@ -191,4 +230,36 @@ test "joined branch types match @TypeOf" {
     }
     try std.testing.expectEqual(join_cases.len, next);
     try std.testing.expectEqual(0, failed);
+}
+
+test "deeply nested joins do not exhaust the stack" {
+    const gpa = std.testing.allocator;
+    const depth = 400;
+    const cases = .{
+        .{ "a orelse (", "1", ")" },
+        .{ "a catch (", "1", ")" },
+        .{ "if (c) 1 else (", "1", ")" },
+        .{ "l: while (c) { break :l ", "1", "; } else 2" },
+    };
+    inline for (cases) |case| {
+        var text: std.Io.Writer.Allocating = .init(gpa);
+        defer text.deinit();
+        try text.writer.writeAll("var c = true;\nvar a: anyerror!u8 = 1;\nconst t = ");
+        try text.writer.splatBytesAll(case[0], depth);
+        try text.writer.writeAll(case[1]);
+        try text.writer.splatBytesAll(case[2], depth);
+        try text.writer.writeAll(";\n");
+        const src = try text.toOwnedSliceSentinel(0);
+        defer gpa.free(src);
+        var ctx: ManagedContext = .{};
+        ctx.tryInit(gpa, std.testing.io);
+        defer ctx.deinit();
+        var resolver: ManagedResolver = .{};
+        resolver.tryInit(ctx.get().?, gpa, "/zbc-deep-joins.zig", src);
+        defer resolver.deinit();
+        const r = resolver.get().?;
+        try std.testing.expectEqual(0, r.handle.tree.errors.len);
+        const decls = r.handle.tree.rootDecls();
+        _ = try r.analyser.resolveTypeOfNode(.of(decls[decls.len - 1], r.handle));
+    }
 }
