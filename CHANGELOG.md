@@ -11,9 +11,20 @@ All notable changes to this project are documented here. Versions follow [Semant
   `zbc --enable=index-minus-one-without-zero-guard src/` separately to run
   both. The library's default `Config` also omits the rule, and the
   `zig build` self-scan follows the default CLI rule set.
+- Code that clears a container after a length check and fills it again can now
+  get a `divmod-by-len-without-nonempty-guard` warning although it is safe.
+- A file in newer Zig syntax that the parser rejects now fails the run with
+  `parse-error`.
 
 ### Fixed
 
+- zbc no longer panics when the branches of a `switch` or `if` are optional
+  pointers to arrays of different lengths, as in
+  `.a => if (c) null else "yes", .b => if (c) null else "maybe"`. One such
+  expression ended the whole run. The type of joined branches now follows Zig's
+  rules for optionals, error unions and sentinels, and includes every `break` of
+  a labeled block or loop and the right side of `orelse` and `catch`. Where Zig
+  needs a declared type to join the branches, the type is unknown.
 - The accuracy baseline gate uses the base revision's comparator, requires
   separate approval for gate changes and recall drops, and accepts a push
   trailer only when the pushed commits have no associated PR
