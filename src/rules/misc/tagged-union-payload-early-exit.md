@@ -85,17 +85,24 @@ resolve.value = .{ .err = msg };
   field, and a resolved method with a pointer receiver. In these receiver
   chains, `@field(x, "payload")` with a string literal name counts as
   `x.payload`, also when the two forms are mixed. The rule does not match a
-  name with an escape sequence. A chain with `@field` that goes through a
-  field, array element or captured payload that can resolve to a pointer is not
-  an escape, because the receiver is then outside the local. Explicit
-  address-taking in the dotted form, such as `&x` and `&(x.payload.field)`, also
-  counts even when the address is passed to a function-pointer field callback.
+  name with an escape sequence. In either form, a chain that goes through a
+  field, array element or captured payload that resolves to a pointer is not an
+  escape, because the receiver is then outside the local. Apart from the array
+  and optional forms above, a type that does not resolve is still a possible
+  escape. So is a type chosen at compile time that has an inline branch, such as
+  `if (shared) *Cell else Cell`, even when the pointer branch is the one chosen.
+  Explicit address-taking in the dotted form, such as `&x` and
+  `&(x.payload.field)`, also counts even when the address is passed to a
+  function-pointer field callback. An address reached through a pointer, such as
+  `&x.pointer.field`, is outside the local and does not count, while `&x.pointer`
+  is the address of the pointer field itself and does.
   An address taken with `&@field(x, "payload")` is not tracked. For
   `switch (x)` with a bare local identifier `x` as its operand, an arm's
   `|*payload|` capture can also expose the local's storage when the arm passes
   or stores the pointer or calls a method with a pointer receiver. Reading a
   payload field through the capture, as in `(payload).field`, preserves the
-  suppression. A `defer` or `errdefer` that mentions the local can observe it
-  during exit.
+  suppression. So does a method call through the capture whose receiver is
+  outside the local, as in `payload.pointer.method()`. A `defer` or `errdefer`
+  that mentions the local can observe it during exit.
   If neither an escape nor a deferred observation is possible, the rule
   skips the assignment because the half-written value dies with the local.

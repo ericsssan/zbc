@@ -151,3 +151,36 @@ pub fn fieldBuiltinSharedReceiver(shared: *const Payload, out: **const u32, comp
     state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
     return state.result;
 }
+
+pub fn sharedReceiver(shared: *const Payload, out: **const u32, compute: *const fn () anyerror!u32) !u32 {
+    var state: NestedState = .{ .ready = .{ .inner = .{}, .shared = shared } };
+    out.* = state.ready.shared.borrow();
+    state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
+    return state.result;
+}
+
+const PointersState = union(enum) { ready: [2]*const Payload, result: u32 };
+
+pub fn pointerElementReceiver(items: [2]*const Payload, i: usize, out: **const u32, compute: *const fn () anyerror!u32) !u32 {
+    var state: PointersState = .{ .ready = items };
+    out.* = state.ready[i].borrow();
+    state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
+    return state.result;
+}
+
+pub fn capturedSharedReceiver(shared: *const Payload, out: **const u32, compute: *const fn () anyerror!u32) !u32 {
+    var state: NestedState = .{ .ready = .{ .inner = .{}, .shared = shared } };
+    switch (state) {
+        .ready => |*payload| out.* = payload.shared.borrow(),
+        .result => {},
+    }
+    state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
+    return state.result;
+}
+
+pub fn sharedAddress(shared: *const Payload, out: **const u32, compute: *const fn () anyerror!u32) !u32 {
+    var state: NestedState = .{ .ready = .{ .inner = .{}, .shared = shared } };
+    out.* = &state.ready.shared.n;
+    state = .{ .result = try compute() }; // zbc-expect-not: tagged-union-payload-early-exit
+    return state.result;
+}
