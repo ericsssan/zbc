@@ -1005,25 +1005,27 @@ pub const FileCache = struct {
         type_name: []const u8,
         method_name: []const u8,
     ) !?fn_summary.FnSummary {
-        // Project-level cache: check before the expensive @import traversal.
-        // Shared across all per-file FileCache instances — pays the traversal
-        // cost at most once globally per (type, method) pair.
-        if (self.project) |pc| {
-            if (pc.getMethodSummaryCache(type_name, method_name)) |cached| {
-                if (!cached.found) return null;
-                var s: fn_summary.FnSummary = .{};
-                s.takes_ownership_of = cached.takes;
-                s.may_grow_collections = cached.may_grow;
-                s.may_invoke_gc = cached.may_gc;
-                s.may_run_on_any_thread = cached.may_thread;
-                return s;
+        // Resolve in the caller's scope first. The per-file lookup cache
+        // already remembers import traversal results, including misses.
+        const rm = self.findMethodAcrossImports(type_name, method_name) orelse return null;
+        const key: project_cache_mod.ProjectCache.MethodSummaryKey = .{
+            .tree = rm.tree,
+            .fn_decl = rm.method.fn_decl,
+        };
+        // Only foreign trees are owned by ProjectCache. A local result can
+        // also depend on this FileCache's in-progress fixed point.
+        const project = if (rm.tree != self.tree) self.project else null;
+        if (project) |pc| {
+            if (pc.getMethodSummaryCache(key)) |cached| {
+                return .{
+                    .takes_ownership_of = cached.takes,
+                    .may_grow_collections = cached.may_grow,
+                    .may_invoke_gc = cached.may_gc,
+                    .may_run_on_any_thread = cached.may_thread,
+                };
             }
         }
 
-        const rm = self.findMethodAcrossImports(type_name, method_name) orelse {
-            if (self.project) |pc| pc.putMethodSummaryCache(type_name, method_name, .{ .found = false });
-            return null;
-        };
         var buf: [1]Ast.Node.Index = undefined;
         const proto = tokens.fnProto(rm.tree, &buf, rm.method.fn_decl) orelse return null;
         const body = tokens.bodyOf(rm.tree, rm.method.fn_decl) orelse return null;
@@ -1070,17 +1072,12 @@ pub const FileCache = struct {
                 }
             }
         }
-        if (self.project) |pc| pc.putMethodSummaryCache(
-            type_name,
-            method_name,
-            .{
-                .found = true,
-                .takes = summary.takes_ownership_of,
-                .may_grow = summary.may_grow_collections,
-                .may_gc = summary.may_invoke_gc,
-                .may_thread = summary.may_run_on_any_thread,
-            },
-        );
+        if (project) |pc| pc.putMethodSummaryCache(key, .{
+            .takes = summary.takes_ownership_of,
+            .may_grow = summary.may_grow_collections,
+            .may_gc = summary.may_invoke_gc,
+            .may_thread = summary.may_run_on_any_thread,
+        });
         return summary;
     }
 
@@ -1698,6 +1695,70 @@ test "FileCache: summaryByMethodCrossFile finds direct takes in imported file" {
     }
     // If xf is null the tmp-dir path didn't resolve — acceptable on CI
     // where tmp paths may not be discoverable; the lookup code is exercised.
+}
+
+test "FileCache: project method summaries distinguish same-named declarations" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // Both files are outside the global type index, so the same import
+    // resolves relative to each caller's directory.
+    try tmp.dir.createDir(io, "owner", .default_dir);
+    try tmp.dir.createDir(io, "observer", .default_dir);
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "owner/node.zig",
+        .data =
+        \\const std = @import("std");
+        \\pub const CacheTestNode = struct {
+        \\    pub fn finish(self: *CacheTestNode, gpa: std.mem.Allocator) void {
+        \\        gpa.destroy(self);
+        \\    }
+        \\};
+        ,
+    });
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "observer/node.zig",
+        .data =
+        \\const std = @import("std");
+        \\pub const CacheTestNode = struct {
+        \\    pub fn finish(self: *CacheTestNode, gpa: std.mem.Allocator) void {
+        \\        _ = self;
+        \\        _ = gpa;
+        \\    }
+        \\};
+        ,
+    });
+
+    const src: [:0]const u8 =
+        \\const std = @import("std");
+        \\const node = @import("./node.zig");
+        \\pub fn finish(n: *node.CacheTestNode, gpa: std.mem.Allocator) void {
+        \\    n.finish(gpa);
+        \\}
+    ;
+    var tree = try Ast.parse(gpa, src, .{});
+    defer tree.deinit(gpa);
+    var project = project_cache_mod.ProjectCache.init(gpa, io);
+    defer project.deinit();
+
+    const callers = [_]struct { path: []const u8, takes: ?u32 }{
+        .{ .path = "owner/caller.zig", .takes = 0 },
+        .{ .path = "observer/caller.zig", .takes = null },
+        .{ .path = "owner/another_caller.zig", .takes = 0 },
+    };
+    for (callers) |caller| {
+        const path = try std.fs.path.join(gpa, &.{ ".zig-cache", "tmp", &tmp.sub_path, caller.path });
+        defer gpa.free(path);
+        var cache = FileCache.init(gpa, &tree);
+        defer cache.deinit();
+        cache.setProject(&project, path);
+        const summary = (try cache.summaryByMethodCrossFile("CacheTestNode", "finish")) orelse
+            return error.CrossFileResolutionFailed;
+        try std.testing.expectEqual(caller.takes, summary.takes_ownership_of);
+    }
+    try std.testing.expectEqual(@as(usize, 2), project.method_summary_cache.count());
 }
 
 test "FileCache: resolveTransitiveTakes propagates through cross-file callee" {

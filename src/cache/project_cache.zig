@@ -21,11 +21,8 @@ const std = @import("std");
 const Ast = std.zig.Ast;
 const model_mod = @import("../model/file_model.zig");
 
-/// Cached result of a cross-file `(TypeName, methodName)` summary lookup.
-/// `.found = false` means the method was not found; `.found = true` means
-/// it was found, and `.takes` holds the `takes_ownership_of` value.
-pub const CachedTakes = struct {
-    found: bool,
+/// Ownership and effects inferred for a resolved cross-file method.
+pub const CachedMethodSummary = struct {
     takes: ?u32 = null,
     // Cross-file effect flags (#20), so a cache hit doesn't lose them.
     may_grow: bool = false,
@@ -36,7 +33,7 @@ pub const CachedTakes = struct {
 pub const ProjectCache = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
-    /// Coarse-grained spinlock protecting entries/type_index/module_paths.
+    /// Coarse-grained spinlock protecting shared cache state.
     /// Public methods acquire it; private `*Locked` helpers assume it is
     /// already held.  The spinlock is NOT recursive — callers must never
     /// call a public method from within a locked section.
@@ -67,15 +64,15 @@ pub const ProjectCache = struct {
     /// dirname + join + resolvePosix + alloc on every call to
     /// `modelForRelativeImport` when the model is already cached.
     import_path_cache: std.StringHashMapUnmanaged([]u8) = .empty,
-    /// Project-wide cross-file method summary cache.
-    /// Key = gpa-owned `"TypeName\x00methodName"`.
-    /// Value = `CachedTakes` — avoids `??u32` coercion ambiguity.
-    ///   `.found = false` → looked up, method not found.
-    ///   `.found = true`  → found; `.takes` holds `takes_ownership_of`.
-    /// Shared across all per-file FileCache instances so the expensive
-    /// @import-graph traversal in `summaryByMethodCrossFile` is paid at
-    /// most once globally per (type, method) pair.
-    method_summary_cache: std.StringHashMapUnmanaged(CachedTakes) = .empty,
+    /// Shares inference results across callers of the same declaration.
+    method_summary_cache: std.AutoHashMapUnmanaged(MethodSummaryKey, CachedMethodSummary) = .empty,
+
+    pub const MethodSummaryKey = struct {
+        /// The declaring file's project-owned AST, stable for the cache lifetime.
+        tree: *const Ast,
+        /// Unique within that AST, including across types with the same name.
+        fn_decl: Ast.Node.Index,
+    };
 
     pub const Entry = struct {
         abs_path: []const u8,
@@ -147,49 +144,24 @@ pub const ProjectCache = struct {
             self.gpa.free(e.value_ptr.*);
         }
         self.import_path_cache.deinit(self.gpa);
-        var sit = self.method_summary_cache.iterator();
-        while (sit.next()) |e| self.gpa.free(e.key_ptr.*); // values are POD, no free needed
         self.method_summary_cache.deinit(self.gpa);
     }
 
-    /// Look up the cached `takes_ownership_of` result for a cross-file
-    /// method lookup.  Returns null when NOT in cache (caller must compute);
-    /// returns CachedTakes (with `.found` indicating whether the method
-    /// exists) when the result is cached.
-    pub fn getMethodSummaryCache(
-        self: *ProjectCache,
-        type_name: []const u8,
-        method_name: []const u8,
-    ) ?CachedTakes {
-        var key_buf: [256]u8 = undefined;
-        const key_len = type_name.len + 1 + method_name.len;
-        if (key_len > key_buf.len) return null;
-        @memcpy(key_buf[0..type_name.len], type_name);
-        key_buf[type_name.len] = 0;
-        @memcpy(key_buf[type_name.len + 1 ..][0..method_name.len], method_name);
-        const sk = key_buf[0..key_len];
+    pub fn getMethodSummaryCache(self: *ProjectCache, key: MethodSummaryKey) ?CachedMethodSummary {
         self.muLock();
         defer self.muUnlock();
-        return self.method_summary_cache.get(sk); // null = not in cache
+        return self.method_summary_cache.get(key);
     }
 
-    /// Store `takes_ownership_of` for a cross-file method lookup.
-    /// No-ops on OOM (the result will be recomputed next time — safe).
+    /// On OOM the caller can still use the summary it computed.
     pub fn putMethodSummaryCache(
         self: *ProjectCache,
-        type_name: []const u8,
-        method_name: []const u8,
-        cached: CachedTakes,
+        key: MethodSummaryKey,
+        cached: CachedMethodSummary,
     ) void {
         self.muLock();
         defer self.muUnlock();
-        // Allocate heap key for storage.
-        const key = std.fmt.allocPrint(
-            self.gpa,
-            "{s}\x00{s}",
-            .{ type_name, method_name },
-        ) catch return;
-        self.method_summary_cache.put(self.gpa, key, cached) catch self.gpa.free(key);
+        self.method_summary_cache.put(self.gpa, key, cached) catch {};
     }
 
     /// Lazily-built global type index.  On first call: walks every
