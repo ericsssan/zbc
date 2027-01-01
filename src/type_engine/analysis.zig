@@ -39,6 +39,10 @@ resolve_number_literal_values: bool,
 /// handle of the doc where the request originated
 root_handle: ?*DocumentStore.Handle,
 max_conditional_combos: usize = 200,
+/// Nodes in `resolved_nodes` that are null because a join in them is unknown.
+unknown_joins: NodeSet = .empty,
+/// Whether the node resolved last is in `unknown_joins`.
+in_unknown_join: bool = false,
 
 const NodeSet = std.HashMapUnmanaged(NodeWithUri, void, NodeWithUri.Context, std.hash_map.default_max_load_percentage);
 
@@ -65,6 +69,7 @@ pub fn init(
 pub fn deinit(self: *Analyser) void {
     self.resolved_callsites.deinit(self.gpa);
     self.resolved_nodes.deinit(self.gpa);
+    self.unknown_joins.deinit(self.gpa);
 }
 
 fn allocType(analyser: *Analyser, ty: Type) error{OutOfMemory}!*Type {
@@ -903,13 +908,38 @@ pub fn resolveOptionalUnwrap(analyser: *Analyser, optional: Type) error{OutOfMem
 
 pub fn resolveOrelseType(analyser: *Analyser, lhs: Type, rhs: Type) error{OutOfMemory}!?Type {
     if (rhs.is_type_val) return null;
-    return switch (rhs.data) {
-        .optional => rhs,
-        .ip_index => |payload| switch (analyser.ip.indexToKey(payload.type)) {
-            .optional_type => rhs,
-            else => try analyser.resolveOptionalUnwrap(lhs),
-        },
-        else => try analyser.resolveOptionalUnwrap(lhs),
+    const payload = try analyser.resolveOptionalUnwrap(lhs) orelse {
+        const lhs_tag = analyser.wrapperTag(lhs);
+        if (lhs_tag == .noreturn) return null;
+        return if (lhs_tag == .null or analyser.wrapperTag(rhs) == .optional) rhs else null;
+    };
+    return analyser.resolveFallbackType(payload, rhs);
+}
+
+/// The type of `payload` or, on the other path, of the operand of `orelse` or `catch`.
+fn resolveFallbackType(analyser: *Analyser, payload: Type, fallback: Type) error{OutOfMemory}!?Type {
+    if (fallback.is_type_val or fallback.data == .either) return null;
+    if (try analyser.resolvePeerTypes(payload, fallback)) |joined| return joined;
+    return switch (analyser.wrapperTag(fallback) orelse return payload) {
+        // Equal types can fail to join when they are declared twice, as
+        // function pointers do. An optional fallback is then the wider one.
+        .optional => if (payload.data == .ip_index and fallback.data == .ip_index) null else fallback,
+        .null, .error_union, .error_set => null,
+        else => payload,
+    };
+}
+
+fn unknownJoin(analyser: *Analyser) ?Type {
+    analyser.in_unknown_join = true;
+    return null;
+}
+
+fn wrapperTag(analyser: *Analyser, ty: Type) ?std.lang.TypeId {
+    return switch (ty.data) {
+        .optional => .optional,
+        .error_union => .error_union,
+        .ip_index => |payload| analyser.ip.zigTypeTag(payload.type),
+        else => null,
     };
 }
 
@@ -1599,17 +1629,41 @@ fn coerceIP(analyser: *Analyser, dest_ty: InternPool.Index, inst: InternPool.Ind
 
 fn resolvePeerTypes(analyser: *Analyser, a: Type, b: Type) error{OutOfMemory}!?Type {
     if (a.is_type_val or b.is_type_val) return null;
+    // `eql` ignores const, and the joined pointer is const if either is.
+    if (pointerIsConst(a)) |a_const| if (pointerIsConst(b)) |b_const| if (a_const != b_const)
+        return analyser.resolvePeerTypes(try analyser.withConst(a), try analyser.withConst(b));
     if (a.eql(b)) return a;
+    if (a.data == .either or b.data == .either) return null;
 
     if (a.data == .ip_index and b.data == .ip_index) {
         const a_type = a.data.ip_index.type;
         const b_type = b.data.ip_index.type;
-        if (try analyser.resolvePeerTypesIP(a_type, b_type)) |resolved_type| {
-            return Type.fromIP(analyser, resolved_type, null);
-        }
+        const resolved_type = try analyser.resolvePeerTypesIP(a_type, b_type) orelse return null;
+        return Type.fromIP(analyser, resolved_type, null);
     }
 
     return try analyser.resolvePeerTypesInternal(a, b) orelse try analyser.resolvePeerTypesInternal(b, a);
+}
+
+/// Null if `ty` is no pointer, also not inside optionals and error unions.
+fn pointerIsConst(ty: Type) ?bool {
+    return switch (ty.data) {
+        .pointer => |info| info.is_const,
+        .optional => |child| pointerIsConst(child.*),
+        .error_union => |info| pointerIsConst(info.payload.*),
+        else => null,
+    };
+}
+
+fn withConst(analyser: *Analyser, ty: Type) error{OutOfMemory}!Type {
+    var result = ty;
+    switch (result.data) {
+        .pointer => |*info| info.is_const = true,
+        .optional => |*child| child.* = try analyser.allocType(try analyser.withConst(child.*.*)),
+        .error_union => |*info| info.payload = try analyser.allocType(try analyser.withConst(info.payload.*)),
+        else => {},
+    }
+    return result;
 }
 
 fn resolvePeerTypesIP(analyser: *Analyser, a: InternPool.Index, b: InternPool.Index) error{OutOfMemory}!?InternPool.Index {
@@ -1689,10 +1743,11 @@ fn resolvePeerTypesInternal(analyser: *Analyser, a: Type, b: Type) error{OutOfMe
             }
         },
         .ip_index => |a_payload| switch (analyser.ip.zigTypeTag(a_payload.type) orelse return null) {
-            .noreturn => return b,
+            .noreturn, .undefined => return b,
             .null => switch (b.data) {
                 .optional => return b,
                 .error_union => |b_info| {
+                    if (b_info.payload.data == .optional) return b;
                     return .{
                         .data = .{
                             .error_union = .{
@@ -1878,6 +1933,8 @@ const BreakIterator = struct {
     walker: ast.Walker,
     label: ?[]const u8,
     allow_unlabeled: bool,
+    /// 1 at the start if the walked node is itself a loop: the walker gives it
+    /// a close event but no open event, and its unlabeled breaks are its own.
     loop_depth: u32 = 0,
 
     fn next(
@@ -1896,15 +1953,11 @@ const BreakIterator = struct {
                             continue;
                         };
 
-                        if (it.label) |label| {
-                            const label_token = opt_label_token.unwrap() orelse continue;
-                            if (!std.mem.eql(u8, label, offsets.identifierTokenToNameSlice(tree, label_token))) continue;
-                            return operand;
-                        }
-
-                        if (it.allow_unlabeled and it.loop_depth == 0 and opt_label_token == .none) {
-                            return operand;
-                        }
+                        const is_target = if (opt_label_token.unwrap()) |label_token|
+                            it.label != null and std.mem.eql(u8, it.label.?, offsets.identifierTokenToNameSlice(tree, label_token))
+                        else
+                            it.allow_unlabeled and it.loop_depth == 0;
+                        if (is_target) return operand;
                     },
 
                     .@"while",
@@ -1969,14 +2022,21 @@ fn resolveBindingOfNodeInternal(analyser: *Analyser, options: ResolveOptions) Er
         .uri = node_handle.handle.uri,
     };
     const gop = try analyser.resolved_nodes.getOrPut(analyser.gpa, node_with_uri);
-    if (gop.found_existing) return gop.value_ptr.*;
+    if (gop.found_existing) {
+        analyser.in_unknown_join = analyser.unknown_joins.contains(node_with_uri);
+        return gop.value_ptr.*;
+    }
 
     // we insert null before resolving the type so that a recursive definition doesn't result in an infinite loop
     gop.value_ptr.* = null;
 
+    analyser.in_unknown_join = false;
     const binding = try analyser.resolveBindingOfNodeUncached(options);
     if (binding != null) {
         analyser.resolved_nodes.getPtr(node_with_uri).?.* = binding;
+        analyser.in_unknown_join = false;
+    } else if (analyser.in_unknown_join) {
+        try analyser.unknown_joins.put(analyser.gpa, node_with_uri, {});
     }
 
     return binding;
@@ -2002,7 +2062,7 @@ fn resolveTypeOfNodeUncached(analyser: *Analyser, options: ResolveOptions) Error
                 const decl_type = try analyser.resolveTypeOfNodeInternal(.{
                     .node_handle = .of(type_node, handle),
                     .container_type = options.container_type,
-                }) orelse break :blk;
+                }) orelse if (analyser.in_unknown_join) return null else break :blk;
                 if (decl_type.isMetaType()) {
                     fallback_type = .unknown_type;
                     break :blk;
@@ -2127,16 +2187,20 @@ fn resolveTypeOfNodeUncached(analyser: *Analyser, options: ResolveOptions) Error
 
             const lhs = try analyser.resolveTypeOfNodeInternal(.of(lhs_node, handle)) orelse return null;
 
-            const rhs = try analyser.resolveTypeOfNodeInternal(.of(rhs_node, handle)) orelse return try analyser.resolveOptionalUnwrap(lhs);
+            const rhs = try analyser.resolveTypeOfNodeInternal(.of(rhs_node, handle)) orelse
+                return if (analyser.in_unknown_join) null else try analyser.resolveOptionalUnwrap(lhs);
 
-            return try analyser.resolveOrelseType(lhs, rhs);
+            return try analyser.resolveOrelseType(lhs, rhs) orelse analyser.unknownJoin();
         },
         .@"catch" => {
-            const lhs_node, _ = tree.nodeData(node).node_and_node;
+            const lhs_node, const rhs_node = tree.nodeData(node).node_and_node;
 
             const lhs = try analyser.resolveTypeOfNodeInternal(.of(lhs_node, handle)) orelse return null;
+            const maybe_payload = try analyser.resolveUnwrapErrorUnionType(lhs, .payload);
+            const rhs = try analyser.resolveTypeOfNodeInternal(.of(rhs_node, handle)) orelse return if (analyser.in_unknown_join) null else maybe_payload;
+            const payload = maybe_payload orelse return if (analyser.wrapperTag(lhs) == .error_set) rhs else null;
 
-            return try analyser.resolveUnwrapErrorUnionType(lhs, .payload);
+            return try analyser.resolveFallbackType(payload, rhs) orelse analyser.unknownJoin();
         },
         .@"try" => {
             const expr_node = tree.nodeData(node).node;
@@ -2576,13 +2640,12 @@ fn resolveTypeOfNodeUncached(analyser: *Analyser, options: ResolveOptions) Error
             var either_buffer: [2]Type.TypeWithDescriptor = undefined;
             var either: std.ArrayList(Type.TypeWithDescriptor) = .initBuffer(&either_buffer);
 
-            if (try analyser.resolveTypeOfNodeInternal(.of(if_node.ast.then_expr, handle))) |t| {
-                either.appendAssumeCapacity(.{ .type = t, .descriptor = offsets.nodeToSlice(tree, if_node.ast.cond_expr) });
-            }
+            // A join with a branch of unknown type is itself unknown.
+            const then_type = try analyser.resolveTypeOfNodeInternal(.of(if_node.ast.then_expr, handle)) orelse return analyser.unknownJoin();
+            either.appendAssumeCapacity(.{ .type = then_type, .descriptor = offsets.nodeToSlice(tree, if_node.ast.cond_expr) });
             if (if_node.ast.else_expr.unwrap()) |else_expr| {
-                if (try analyser.resolveTypeOfNodeInternal(.of(else_expr, handle))) |t| {
-                    either.appendAssumeCapacity(.{ .type = t, .descriptor = try std.fmt.allocPrint(analyser.arena, "!({s})", .{offsets.nodeToSlice(tree, if_node.ast.cond_expr)}) });
-                }
+                const else_type = try analyser.resolveTypeOfNodeInternal(.of(else_expr, handle)) orelse return analyser.unknownJoin();
+                either.appendAssumeCapacity(.{ .type = else_type, .descriptor = try std.fmt.allocPrint(analyser.arena, "!({s})", .{offsets.nodeToSlice(tree, if_node.ast.cond_expr)}) });
             }
             return Type.fromEither(analyser, either.items);
         },
@@ -2601,12 +2664,11 @@ fn resolveTypeOfNodeUncached(analyser: *Analyser, options: ResolveOptions) Error
                 };
                 defer it.walker.deinit(analyser.gpa);
                 while (try it.next(analyser.gpa, tree)) |operand| {
-                    if (try analyser.resolveTypeOfNodeInternal(.of(operand, handle))) |operand_type| {
-                        try either.append(analyser.arena, .{
-                            .type = operand_type,
-                            .descriptor = "break",
-                        });
-                    }
+                    const operand_type = try analyser.resolveTypeOfNodeInternal(.of(operand, handle)) orelse return analyser.unknownJoin();
+                    try either.append(analyser.arena, .{
+                        .type = operand_type,
+                        .descriptor = "break",
+                    });
                 }
             }
 
@@ -2619,11 +2681,11 @@ fn resolveTypeOfNodeUncached(analyser: *Analyser, options: ResolveOptions) Error
                     if (index != switch_case.ast.values.len - 1) try descriptor.appendSlice(analyser.arena, ", ");
                 }
 
-                if (try analyser.resolveTypeOfNodeInternal(.of(switch_case.ast.target_expr, handle))) |t|
-                    try either.append(analyser.arena, .{
-                        .type = t,
-                        .descriptor = try descriptor.toOwnedSlice(analyser.arena),
-                    });
+                const t = try analyser.resolveTypeOfNodeInternal(.of(switch_case.ast.target_expr, handle)) orelse return analyser.unknownJoin();
+                try either.append(analyser.arena, .{
+                    .type = t,
+                    .descriptor = try descriptor.toOwnedSlice(analyser.arena),
+                });
             }
 
             return Type.fromEither(analyser, either.items);
@@ -2655,21 +2717,23 @@ fn resolveTypeOfNodeUncached(analyser: *Analyser, options: ResolveOptions) Error
 
             const else_expr = loop.else_expr.unwrap() orelse return null;
 
-            // TODO: peer type resolution based on `else` and all `break` statements
-            if (try analyser.resolveTypeOfNodeInternal(.of(else_expr, handle))) |else_type|
-                return else_type.withoutIPIndex(analyser);
+            var either: std.ArrayList(Type.TypeWithDescriptor) = .empty;
+            const else_type = try analyser.resolveTypeOfNodeInternal(.of(else_expr, handle)) orelse return analyser.unknownJoin();
+            try either.append(analyser.arena, .{ .type = else_type.withoutIPIndex(analyser), .descriptor = "else" });
 
             var it: BreakIterator = .{
                 .walker = try .init(analyser.gpa, tree, loop.then_expr),
                 .label = if (loop.label_token) |token| offsets.identifierTokenToNameSlice(tree, token) else null,
                 .allow_unlabeled = true,
+                .loop_depth = @intFromBool(ast.fullWhile(tree, loop.then_expr) != null or ast.fullFor(tree, loop.then_expr) != null),
             };
             defer it.walker.deinit(analyser.gpa);
 
             while (try it.next(analyser.gpa, tree)) |operand| {
-                if (try analyser.resolveTypeOfNodeInternal(.of(operand, handle))) |operand_type|
-                    return operand_type;
+                const operand_type = try analyser.resolveTypeOfNodeInternal(.of(operand, handle)) orelse return analyser.unknownJoin();
+                try either.append(analyser.arena, .{ .type = operand_type.withoutIPIndex(analyser), .descriptor = "break" });
             }
+            return Type.fromEither(analyser, either.items);
         },
         .block,
         .block_semicolon,
@@ -2692,7 +2756,7 @@ fn resolveTypeOfNodeUncached(analyser: *Analyser, options: ResolveOptions) Error
                 return Type.fromIP(analyser, .void_type, .void_value);
             };
 
-            // TODO: peer type resolution based on all `break` statements
+            var either: std.ArrayList(Type.TypeWithDescriptor) = .empty;
             var it: BreakIterator = .{
                 .walker = try .init(analyser.gpa, tree, node),
                 .label = offsets.identifierTokenToNameSlice(tree, label_token),
@@ -2701,9 +2765,10 @@ fn resolveTypeOfNodeUncached(analyser: *Analyser, options: ResolveOptions) Error
             defer it.walker.deinit(analyser.gpa);
 
             while (try it.next(analyser.gpa, tree)) |operand| {
-                if (try analyser.resolveTypeOfNodeInternal(.of(operand, handle))) |operand_type|
-                    return operand_type.withoutIPIndex(analyser);
+                const operand_type = try analyser.resolveTypeOfNodeInternal(.of(operand, handle)) orelse return analyser.unknownJoin();
+                try either.append(analyser.arena, .{ .type = operand_type.withoutIPIndex(analyser), .descriptor = "break" });
             }
+            return Type.fromEither(analyser, either.items);
         },
 
         .for_range => {},

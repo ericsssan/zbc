@@ -1929,6 +1929,12 @@ pub fn resolvePeerTypes(ip: *InternPool, types: []const Index, target: std.Targe
         const candidate_key: Key = ip.indexToKey(candidate);
         const chosen_key = ip.indexToKey(chosen);
 
+        if (try ip.resolvePeerWrappers(arena, chosen, candidate, target)) |joined| {
+            if (joined == .none) return .none;
+            chosen = joined;
+            continue;
+        }
+
         // If the candidate can coerce into our chosen type, we're done.
         // If the chosen type can coerce into the candidate, use that.
         if ((try ip.coerceInMemoryAllowed(arena, chosen, candidate, true, target)) == .ok) {
@@ -2120,6 +2126,7 @@ pub fn resolvePeerTypes(ip: *InternPool, types: []const Index, target: std.Targe
                         // In case we see i.e.: `*[1]T`, `*[2]T`, `[*]T`
                         convert_to_slice = false;
                         chosen = candidate;
+                        if (chosen_elem_info.array_type.sentinel != candidate_info.sentinel) chosen = try ip.withoutSentinel(chosen);
                         continue;
                     }
                     if (candidate_info.flags.size == .one and
@@ -2128,7 +2135,17 @@ pub fn resolvePeerTypes(ip: *InternPool, types: []const Index, target: std.Targe
                     {
                         // In case we see i.e.: `*[1]T`, `*[2]T`, `[*]T`
                         convert_to_slice = false;
+                        if (candidate_elem_info.array_type.sentinel != chosen_info.sentinel) chosen = try ip.withoutSentinel(chosen);
                         continue;
+                    }
+
+                    // [:0]const T and []T, [*:0]const T and [*]T
+                    if (candidate_info.flags.size == chosen_info.flags.size and
+                        (chosen_info.flags.size == .many or chosen_info.flags.size == .slice) and
+                        candidate_info.elem_type == chosen_info.elem_type)
+                    {
+                        if (candidate_info.sentinel != chosen_info.sentinel) chosen = try ip.withoutSentinel(chosen);
+                        continue; // `seen_const` adds the const
                     }
 
                     // *[N]T and *[M]T
@@ -2143,15 +2160,17 @@ pub fn resolvePeerTypes(ip: *InternPool, types: []const Index, target: std.Targe
                         const cand_elem_ty = candidate_elem_info.array_type.child;
 
                         const chosen_ok = .ok == try ip.coerceInMemoryAllowed(arena, chosen_elem_ty, cand_elem_ty, chosen_info.flags.is_const, target);
+                        const same_sentinel = chosen_elem_info.array_type.sentinel == candidate_elem_info.array_type.sentinel;
                         if (chosen_ok) {
-                            convert_to_slice = true;
+                            convert_to_slice = chosen_elem_info.array_type.len != candidate_elem_info.array_type.len;
+                            if (!same_sentinel) chosen = try ip.withoutSentinel(chosen);
                             continue;
                         }
 
                         const cand_ok = .ok == try ip.coerceInMemoryAllowed(arena, cand_elem_ty, chosen_elem_ty, candidate_info.flags.is_const, target);
                         if (cand_ok) {
-                            convert_to_slice = true;
-                            chosen = candidate;
+                            convert_to_slice = chosen_elem_info.array_type.len != candidate_elem_info.array_type.len;
+                            chosen = if (same_sentinel) candidate else try ip.withoutSentinel(candidate);
                             continue;
                         }
 
@@ -2505,6 +2524,96 @@ const InMemoryCoercionResult = union(enum) {
     }
 };
 
+/// Joins two types when at least one is `noreturn`, `undefined`, `null`, an
+/// error set, an optional or an error union. The payloads are joined and
+/// wrapped again, with the error union outermost. Returns null when neither
+/// type is one of these or both are error sets, and `.none` when the payloads
+/// have no common type.
+fn resolvePeerWrappers(ip: *InternPool, arena: Allocator, a: Index, b: Index, target: std.Target) Allocator.Error!?Index {
+    var payloads = [2]Index{ a, b };
+    var tags: [2]std.lang.TypeId = undefined;
+    for (&tags, payloads) |*tag, ty| tag.* = ip.zigTypeTag(ty) orelse return null;
+    for ([_]std.lang.TypeId{ .noreturn, .undefined }) |yields| {
+        if (tags[0] == yields) return b;
+        if (tags[1] == yields) return a;
+    }
+    if (tags[0] == .error_set and tags[1] == .error_set) return null;
+
+    // `noreturn` stands for "no error set" and "no payload".
+    var sets = [2]Index{ .noreturn_type, .noreturn_type };
+    for (&payloads, &sets, tags) |*payload, *set, tag| switch (tag) {
+        .error_union => {
+            const info = ip.indexToKey(payload.*).error_union_type;
+            // The errors of an inferred set are not known here.
+            const known = info.error_set_type != .none and ip.zigTypeTag(info.error_set_type) == .error_set;
+            set.* = if (known) info.error_set_type else .none;
+            payload.* = info.payload_type;
+        },
+        .error_set => std.mem.swap(Index, set, payload),
+        else => {},
+    };
+    if (sets[0] != .noreturn_type or sets[1] != .noreturn_type) {
+        const payload = try ip.resolvePeerPayloads(arena, .{ a, b }, payloads, target);
+        if (payload == .none) return .none;
+        const set: Index = for (sets, 0..) |set, i| {
+            if (set == .noreturn_type) break sets[1 - i];
+            if (set == .none) break .none;
+        } else try ip.errorSetMerge(sets[0], sets[1]);
+        return try ip.get(.{ .error_union_type = .{ .error_set_type = set, .payload_type = payload } });
+    }
+
+    var has_c_pointer = false;
+    for (&payloads, tags) |*payload, tag| switch (tag) {
+        .optional => payload.* = ip.indexToKey(payload.*).optional_type.payload_type,
+        .null => payload.* = .noreturn_type,
+        .pointer => if (ip.indexToKey(payload.*).pointer_type.flags.size == .c) {
+            has_c_pointer = true;
+        },
+        else => {},
+    };
+    if (payloads[0] == a and payloads[1] == b) return null;
+    const payload = try ip.resolvePeerPayloads(arena, .{ a, b }, payloads, target);
+    if (payload == .none) return .none;
+    if (has_c_pointer) return payload; // it already holds null
+    return try ip.get(.{ .optional_type = .{ .payload_type = payload } });
+}
+
+/// Joins the payloads of `peers`. Zig does not convert a payload inside its
+/// wrapper: `?*const [2]u8` is no `?[]const u8`, and Zig rejects a join that
+/// needs it unless the context gives the type. The answer is then `.none`.
+fn resolvePeerPayloads(ip: *InternPool, arena: Allocator, peers: [2]Index, payloads: [2]Index, target: std.Target) Allocator.Error!Index {
+    for (payloads) |payload| {
+        // A tuple type here lacks the values of its comptime fields.
+        const key = ip.indexToKey(payload);
+        if (key == .pointer_type and ip.indexToKey(key.pointer_type.elem_type) == .tuple_type) return .none;
+        // Which float type wins against `c_longdouble` depends on the target.
+        if (payload == .c_longdouble_type and payloads[0] != payloads[1] and
+            ip.isFloat(payloads[0]) and ip.isFloat(payloads[1])) return .none;
+    }
+    const joined = try ip.resolvePeerTypes(&payloads, target);
+    if (joined == .none) return .none;
+    // A pointer and an optional pointer have the same representation.
+    const optional_ptr = if (ip.zigTypeTag(joined) == .optional) ip.optionalPtrTy(joined) else .none;
+    for (peers, payloads) |peer, payload| {
+        if (peer == payload or payload == .noreturn_type or payload == .null_type) continue;
+        if (try ip.coerceInMemoryAllowed(arena, joined, payload, true, target) == .ok) continue;
+        if (optional_ptr == .none or try ip.coerceInMemoryAllowed(arena, optional_ptr, payload, true, target) != .ok) return .none;
+    }
+    return joined;
+}
+
+/// Drops the sentinel of a pointer, or of the array it points to.
+fn withoutSentinel(ip: *InternPool, ptr_ty: Index) Allocator.Error!Index {
+    var info = ip.indexToKey(ptr_ty).pointer_type;
+    info.sentinel = .none;
+    if (info.flags.size == .one) {
+        var array_info = ip.indexToKey(info.elem_type).array_type;
+        array_info.sentinel = .none;
+        info.elem_type = try ip.get(.{ .array_type = array_info });
+    }
+    return try ip.get(.{ .pointer_type = info });
+}
+
 /// If types have the same representation in runtime memory
 /// * int/float: same number of bits
 /// * pointer: see `coerceInMemoryAllowedPtrs`
@@ -2587,7 +2696,7 @@ fn coerceInMemoryAllowed(
             const maybe_dest_ptr_ty = ip.optionalPtrTy(dest_ty);
             const maybe_src_ptr_ty = ip.optionalPtrTy(src_ty);
             if (maybe_dest_ptr_ty != .none and maybe_src_ptr_ty != .none) {
-                return try ip.coerceInMemoryAllowedPtrs(arena, dest_ty, src_ty, dest_is_const, target);
+                return try ip.coerceInMemoryAllowedPtrs(arena, maybe_dest_ptr_ty, maybe_src_ptr_ty, dest_is_const, target);
             }
 
             if (maybe_dest_ptr_ty != maybe_src_ptr_ty) {
@@ -2706,6 +2815,9 @@ fn coerceInMemoryAllowedErrorSets(
     if (dest_ty == src_ty) return .ok;
     if (dest_ty == .anyerror_type) return .ok;
     if (src_ty == .anyerror_type) return .from_anyerror;
+    if (ip.zigTypeTag(dest_ty) != .error_set or ip.zigTypeTag(src_ty) != .error_set) {
+        return .{ .no_match = .{ .actual = dest_ty, .wanted = src_ty } }; // as in `u8!u8`
+    }
 
     const dest_set_names = try ip.indexToKey(dest_ty).error_set_type.names.dupe(ip.gpa, ip);
     defer ip.gpa.free(dest_set_names);
@@ -5184,7 +5296,6 @@ test "resolvePeerTypes pointers" {
     _ = @"**u32";
     _ = @"*[*c]u32";
     _ = @"?*[]u32";
-    _ = @"?*[2]u32";
     _ = @"?[*]const u32";
     _ = @"?[]const u32";
 
@@ -5201,8 +5312,10 @@ test "resolvePeerTypes pointers" {
 
     // pointer like optionals
     try ip.testResolvePeerTypes(@"*u32", @"?*u32", @"?*u32");
-    try ip.testResolvePeerTypesInOrder(@"*u32", @"?[*]u32", @"?[*]u32");
-    try ip.testResolvePeerTypesInOrder(@"[*]u32", @"?*u32", @"?*u32");
+    try ip.testResolvePeerTypes(@"?*u32", @"?*const u32", @"?*const u32");
+    try ip.testResolvePeerTypes(@"?*[1]u32", @"?*[2]u32", .none);
+    try ip.testResolvePeerTypes(@"*u32", @"?[*]u32", .none);
+    try ip.testResolvePeerTypes(@"[*]u32", @"?*u32", .none);
 
     try ip.testResolvePeerTypes(@"[*c]u32", .comptime_int_type, @"[*c]u32");
     try ip.testResolvePeerTypes(@"[*c]u32", .u32_type, @"[*c]u32");
@@ -5214,19 +5327,17 @@ test "resolvePeerTypes pointers" {
     try ip.testResolvePeerTypes(@"[*c]u32", @"[]u32", @"[*c]u32");
 
     try ip.testResolvePeerTypes(@"[*c]u32", @"*[1]u32", .none);
-    try ip.testResolvePeerTypesInOrder(@"[*c]u32", @"?*[1]u32", @"?*[1]u32");
-    try ip.testResolvePeerTypesInOrder(@"?*[1]u32", @"[*c]u32", .none);
+    try ip.testResolvePeerTypes(@"[*c]u32", @"?*[1]u32", .none);
     try ip.testResolvePeerTypes(@"[*c]u32", @"*[*]u32", .none);
-    try ip.testResolvePeerTypesInOrder(@"[*c]u32", @"?*[*]u32", @"?*[*]u32");
-    try ip.testResolvePeerTypesInOrder(@"?*[*]u32", @"[*c]u32", .none);
+    try ip.testResolvePeerTypes(@"[*c]u32", @"?*[*]u32", .none);
     try ip.testResolvePeerTypes(@"[*c]u32", @"[]u32", @"[*c]u32");
     // TODO try ip.testResolvePeerTypesInOrder(@"[*c]u32", @"?[]u32", @"?[]u32");
     // TODO try ip.testResolvePeerTypesInOrder(@"?[]u32", @"[*c]u32", Index.none);
 
     // TODO try ip.testResolvePeerTypesInOrder(@"*u32", @"?[*]const u32", @"?[*]const u32");
-    try ip.testResolvePeerTypesInOrder(@"*const u32", @"?[*]u32", @"?[*]u32");
-    try ip.testResolvePeerTypesInOrder(@"[*]const u32", @"?*u32", @"?*u32");
-    try ip.testResolvePeerTypesInOrder(@"[*]u32", @"?*const u32", @"?*const u32");
+    try ip.testResolvePeerTypes(@"*const u32", @"?[*]u32", .none);
+    try ip.testResolvePeerTypes(@"[*]const u32", @"?*u32", .none);
+    try ip.testResolvePeerTypes(@"[*]u32", @"?*const u32", .none);
 
     try ip.testResolvePeerTypes(@"?[*]u32", @"*[2]u32", @"?[*]u32");
     try ip.testResolvePeerTypes(@"?[]u32", @"*[2]u32", @"?[]u32");
