@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Versions follow [Semant
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-04
+
 ### Changed
 
 - `index-minus-one-without-zero-guard` is opt-in. Since `--enable` replaces
@@ -31,6 +33,20 @@ All notable changes to this project are documented here. Versions follow [Semant
   separate approval for gate changes and recall drops, and accepts a push
   trailer only when the pushed commits have no associated PR
   ([#45](https://github.com/ericsssan/zbc/issues/45)).
+- Index-minus-one: a zero guard that leaves with a bare `break` or `continue`
+  now covers only uses inside that loop, an early-exit guard is dropped when
+  the guarded name is assigned before the use, and a guard has to run on every
+  path to the subscript. Subscripts these guards hid are now reported
+  ([#78](https://github.com/ericsssan/zbc/issues/78),
+  [#81](https://github.com/ericsssan/zbc/issues/81)).
+- `tagged-union-payload-early-exit` no longer counts these as borrowing the
+  local: a call on a field that shares its name (`self.buf.ready.borrow()`), a
+  by-value method or function-pointer field call, and a same-named local in an
+  inner block that has ended. It now reports a pointer borrow through a
+  `switch` pointer capture, a parenthesized receiver
+  (`(state).ready.register(save)`) and an element of an inline array
+  (`state.ready[i].borrow()`)
+  ([#65](https://github.com/ericsssan/zbc/issues/65)).
 - `tagged-union-payload-early-exit` now recognizes a possible borrow in
   `local.payload.?.method()` when the analyzer resolves a direct inline optional
   payload and a pointer receiver ([#65](https://github.com/ericsssan/zbc/issues/65)).
@@ -101,4 +117,5 @@ Robustness fixes for crafted or unusual input (see Fixed):
 - Endless mutual recursion in `summaryByMethodCrossFile`, a denial of service. ([#38](https://github.com/ericsssan/zbc/pull/38))
 - Panic from indexing the local tree with a cross-file token index. ([#37](https://github.com/ericsssan/zbc/pull/37))
 
+[0.3.0]: https://github.com/ericsssan/zbc/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ericsssan/zbc/compare/v0.1.3...v0.2.0
